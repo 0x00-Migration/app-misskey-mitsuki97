@@ -2,21 +2,235 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>My App</title>
+    <title>Misskey</title>
     <style>
-      :root { color-scheme: light dark }
-      body { margin: 0; padding: 32px; font: 15px/1.5 system-ui, sans-serif; color: #1f1d26; background: #f6f5fa }
-      h1 { margin: 0 0 8px; font-size: 22px }
+      :root {
+        color-scheme: light dark;
+        --bg: #f4f6f9;
+        --panel: #ffffff;
+        --panel-2: #f9fafc;
+        --text: #1f2430;
+        --muted: #6b7280;
+        --border: #e5e8ee;
+        --accent: #86b300;
+        --accent-dark: #6f9400;
+        --danger: #d6344a;
+        --shadow: 0 2px 10px rgba(24,28,40,.06);
+        --radius: 12px;
+      }
       @media (prefers-color-scheme: dark) {
-        body { color: #e8e6f0; background: #1f1d26 }
+        :root {
+          --bg: #15181f;
+          --panel: #1e222b;
+          --panel-2: #262b36;
+          --text: #e8eaf0;
+          --muted: #9aa2b1;
+          --border: #333a47;
+          --accent: #a4cc3a;
+          --accent-dark: #86b300;
+          --danger: #ff6b7d;
+          --shadow: 0 2px 12px rgba(0,0,0,.3);
+        }
+      }
+      * { box-sizing: border-box }
+      body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg) }
+      button, input, textarea, select { font: inherit; color: inherit }
+      button { cursor: pointer }
+      a { color: var(--accent-dark) }
+      #app { min-height: 100vh }
+
+      /* Auth */
+      #auth { min-height: 100vh; display: grid; place-items: center; padding: 24px }
+      .auth-card { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow); padding: 32px }
+      .brand { display: flex; align-items: center; gap: 10px; font-size: 26px; font-weight: 800; color: var(--accent-dark); margin-bottom: 4px }
+      .brand-mark { width: 36px; height: 36px; border-radius: 10px; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 900 }
+      .auth-sub { color: var(--muted); margin: 0 0 24px }
+      .tabs { display: flex; gap: 6px; margin-bottom: 18px }
+      .tabs button { flex: 1; padding: 9px; border: 1px solid var(--border); background: var(--panel-2); border-radius: 9px; font-weight: 600 }
+      .tabs button.active { background: var(--accent); color: #fff; border-color: var(--accent) }
+      .field { display: grid; gap: 6px; margin-bottom: 14px }
+      .field label { font-size: 12px; color: var(--muted); font-weight: 600 }
+      .field input { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2) }
+      .btn { border: 0; border-radius: 9px; padding: 10px 16px; font-weight: 700; background: var(--accent); color: #fff }
+      .btn:hover { background: var(--accent-dark) }
+      .btn:disabled { opacity: .55; cursor: not-allowed }
+      .btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--border) }
+      .btn-danger { background: var(--danger) }
+      .full { width: 100% }
+      .hint { font-size: 12px; color: var(--muted); margin-top: 12px; text-align: center }
+      .admin-badge { display: inline-block; background: #fff3cd; color: #8a6100; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 700; margin-left: 6px }
+      @media (prefers-color-scheme: dark) { .admin-badge { background: #4a3b00; color: #ffd76a } }
+
+      /* Shell */
+      #shell { display: none; max-width: 1180px; margin: 0 auto; min-height: 100vh; grid-template-columns: 210px minmax(0,1fr) 290px; gap: 16px; padding: 16px }
+      .col { min-width: 0 }
+      .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow) }
+      .side { position: sticky; top: 16px; padding: 16px }
+      .nav-brand { font-size: 20px; font-weight: 800; color: var(--accent-dark); display: flex; align-items: center; gap: 8px; margin-bottom: 20px }
+      .nav-item { display: block; width: 100%; text-align: left; padding: 10px 12px; border: 0; border-radius: 9px; background: transparent; margin-bottom: 4px; font-weight: 600; color: var(--muted) }
+      .nav-item:hover { background: var(--panel-2) }
+      .nav-item.active { background: var(--accent); color: #fff }
+      .me { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 13px }
+      .me strong { display: block; word-break: break-all }
+      .theme-toggle { margin-top: 12px; width: 100% }
+
+      .main-col { display: grid; gap: 16px; align-content: start }
+      .composer { padding: 14px }
+      .composer textarea { width: 100%; min-height: 72px; resize: vertical; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); padding: 10px 12px }
+      .composer-row { display: flex; align-items: center; gap: 10px; margin-top: 10px }
+      .composer-row .spacer { flex: 1 }
+      .file-name { font-size: 12px; color: var(--muted); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+      input[type=file] { display: none }
+
+      .view { padding: 6px 14px 14px }
+      .view h2 { font-size: 15px; margin: 10px 4px 12px }
+      .empty { color: var(--muted); text-align: center; padding: 28px 8px }
+      .loading { color: var(--muted); text-align: center; padding: 18px }
+
+      .note { display: grid; grid-template-columns: 40px 1fr; gap: 10px; padding: 12px 4px; border-bottom: 1px solid var(--border) }
+      .note:last-child { border-bottom: 0 }
+      .avatar { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #4aa3df); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 17px; text-transform: uppercase }
+      .note-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap }
+      .note-head .name { font-weight: 700 }
+      .note-head .handle { color: var(--muted); font-size: 12px }
+      .note-head .time { color: var(--muted); font-size: 12px; margin-left: auto }
+      .note-text { margin: 5px 0; white-space: pre-wrap; word-break: break-word }
+      .note-image { display: block; max-width: 100%; max-height: 320px; border-radius: 9px; border: 1px solid var(--border); margin: 8px 0 }
+      .reply-ctx { font-size: 12px; color: var(--muted); margin-bottom: 4px }
+      .note-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap }
+      .chip { border: 1px solid var(--border); background: var(--panel-2); border-radius: 999px; padding: 4px 10px; font-size: 13px }
+      .chip:hover { border-color: var(--accent) }
+      .chip.on { background: var(--accent); color: #fff; border-color: var(--accent) }
+      .chip.follow { font-weight: 700 }
+
+      .notification { padding: 11px 4px; border-bottom: 1px solid var(--border); display: flex; gap: 9px; align-items: center }
+      .notification:last-child { border-bottom: 0 }
+      .notif-icon { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--border) }
+      .notification.unread { background: color-mix(in srgb, var(--accent) 7%, transparent) }
+      .notification .time { color: var(--muted); font-size: 12px }
+
+      .user-row { display: flex; align-items: center; gap: 9px; padding: 9px 4px; border-bottom: 1px solid var(--border) }
+      .user-row:last-child { border-bottom: 0 }
+      .user-row .name { font-weight: 700; flex: 1 }
+
+      /* Dialog / toast */
+      .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; place-items: center; padding: 20px; z-index: 50 }
+      .overlay.open { display: grid }
+      .dialog { width: min(400px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 20px }
+      .dialog h3 { margin: 0 0 12px }
+      .dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px }
+      #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 60; pointer-events: none }
+      .toast-item { background: #222834; color: #fff; padding: 9px 14px; border-radius: 9px; box-shadow: var(--shadow); font-size: 13px; animation: fade .2s }
+      .toast-item.error { background: var(--danger) }
+      @keyframes fade { from { opacity: 0; transform: translateY(6px) } }
+
+      @media (max-width: 900px) {
+        #shell { grid-template-columns: 1fr; padding: 10px }
+        .side { position: static }
+        .nav { display: flex; gap: 6px; flex-wrap: wrap }
+        .nav-item { width: auto; margin: 0 }
+        .me, .theme-toggle { display: none }
       }
     </style>
   </head>
   <body>
-    <h1>My App</h1>
-    <p data-i18n="intro"></p>
-    <p id="status"></p>
+    <div id="app">
+      <!-- Auth screen -->
+      <section id="auth">
+        <div class="auth-card">
+          <div class="brand"><span class="brand-mark">M</span><span>Misskey</span></div>
+          <p class="auth-sub" data-i18n="authSub"></p>
+          <div class="tabs">
+            <button id="tab-login" class="active" data-i18n="login"></button>
+            <button id="tab-signup" data-i18n="signup"></button>
+          </div>
+          <form id="auth-form">
+            <div class="field">
+              <label for="auth-username" data-i18n="username"></label>
+              <input id="auth-username" name="username" autocomplete="username" required />
+            </div>
+            <div class="field">
+              <label for="auth-password" data-i18n="password"></label>
+              <input id="auth-password" name="password" type="password" autocomplete="current-password" required />
+            </div>
+            <button id="auth-submit" class="btn full" type="submit" data-i18n="login"></button>
+          </form>
+          <p id="auth-error" class="hint" role="alert"></p>
+          <p class="hint" data-i18n="firstAdminHint"></p>
+        </div>
+      </section>
+
+      <!-- Main shell -->
+      <section id="shell">
+        <div class="col side">
+          <div class="nav-brand"><span class="brand-mark">M</span><span>Misskey</span></div>
+          <nav class="nav">
+            <button class="nav-item active" data-view="timeline" data-i18n="timeline"></button>
+            <button class="nav-item" data-view="notifications" data-i18n="notifications"></button>
+            <button class="nav-item" data-view="users" data-i18n="users"></button>
+          </nav>
+          <div class="me">
+            <span class="handle" data-i18n="signedInAs"></span>
+            <strong id="me-name"></strong>
+            <button id="logout" class="btn btn-ghost full" data-i18n="logout"></button>
+          </div>
+          <button id="theme" class="btn btn-ghost theme-toggle" data-i18n="toggleTheme"></button>
+        </div>
+
+        <div class="col main-col">
+          <div class="card composer">
+            <textarea id="composer-text" data-i18n-ph="composerPlaceholder"></textarea>
+            <div class="composer-row">
+              <label class="btn btn-ghost" for="composer-file" data-i18n="attachImage"></label>
+              <input id="composer-file" type="file" accept="image/*" />
+              <span id="file-name" class="file-name"></span>
+              <span class="spacer"></span>
+              <button id="post" class="btn" data-i18n="post"></button>
+            </div>
+          </div>
+          <div class="card">
+            <section id="view-timeline" class="view">
+              <h2 data-i18n="timelineTitle"></h2>
+              <div id="timeline-list"><div class="loading" data-i18n="loading"></div></div>
+            </section>
+            <section id="view-notifications" class="view" hidden>
+              <h2 data-i18n="notificationsTitle"></h2>
+              <div id="notifications-list"><div class="loading" data-i18n="loading"></div></div>
+            </section>
+            <section id="view-users" class="view" hidden>
+              <h2 data-i18n="usersTitle"></h2>
+              <div id="users-list"><div class="loading" data-i18n="loading"></div></div>
+            </section>
+          </div>
+        </div>
+
+        <div class="col side">
+          <div class="card" style="padding:16px">
+            <strong data-i18n="aboutTitle"></strong>
+            <p class="hint" style="text-align:left" data-i18n="aboutBody"></p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="dialog" class="overlay" role="dialog" aria-modal="true">
+      <div class="dialog">
+        <h3 id="dialog-title"></h3>
+        <p id="dialog-body" class="auth-sub"></p>
+        <div class="field" id="dialog-input-wrap" hidden>
+          <label for="dialog-input" data-i18n="replyLabel"></label>
+          <textarea id="dialog-input" rows="3"></textarea>
+        </div>
+        <div class="actions">
+          <button id="dialog-cancel" class="btn btn-ghost" data-i18n="cancel"></button>
+          <button id="dialog-ok" class="btn" data-i18n="ok"></button>
+        </div>
+      </div>
+    </div>
+    <div id="toast" aria-live="polite"></div>
+
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>
