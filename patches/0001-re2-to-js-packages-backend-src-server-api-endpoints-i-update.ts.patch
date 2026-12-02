@@ -1,0 +1,11 @@
+--- a/packages/backend/src/server/api/endpoints/i/update.ts
++++ b/packages/backend/src/server/api/endpoints/i/update.ts
+@@ -3,7 +3,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ 
+-import RE2 from 're2';
++const RE2: typeof RegExp = RegExp;
+ import * as mfm from 'mfm-js';
+ import { Inject, Injectable } from '@nestjs/common';
+ import ms from 'ms';

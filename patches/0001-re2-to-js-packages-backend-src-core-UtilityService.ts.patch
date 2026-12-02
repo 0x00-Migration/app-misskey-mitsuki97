@@ -1,0 +1,11 @@
+--- a/packages/backend/src/core/UtilityService.ts
++++ b/packages/backend/src/core/UtilityService.ts
+@@ -5,7 +5,7 @@
+ 
+ import { URL, domainToASCII } from 'node:url';
+ import { Inject, Injectable } from '@nestjs/common';
+-import RE2 from 're2';
++const RE2: typeof RegExp = RegExp;
+ import semver from 'semver';
+ import { DI } from '@/di-symbols.js';
+ import type { Config } from '@/config.js';
