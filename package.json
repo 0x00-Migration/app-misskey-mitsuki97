@@ -8,7 +8,8 @@
     "check": "acdev check"
   },
   "devDependencies": {
-    "@acde/api": "file:./.acde-sdk"
+    "@acde/api": "file:./.acde-sdk",
+    "vite": "^6.0.0"
   },
   "packageManager": "bun@1.4.5",
   "acdeSdkVersion": "1.2.3"

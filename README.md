@@ -75,10 +75,11 @@ Install only this app on a clean Dopame OS and open it:
 
 ## Manager AI
 
-Four actions are declared in `acde.config.jsonc` and handled in
-`src/actions.js`: `post_note`, `post_reply`, `react_to_note` and
-`follow_account`. They validate their arguments, call the backend with the
-caller's abort signal and return the standard action envelope.
+Not declared. This app uses `entry: "/"` with the real Misskey frontend
+(server-rendered); `acde:actions` handlers would have to be registered from
+inside that frontend, which this migration does not modify. The optional
+"manager can call" bonus is not claimed; no action declarations or handlers
+are present, and none are described here.
 
 ## AI tools
 

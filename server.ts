@@ -146,7 +146,11 @@ function migrate() {
     env: { ...process.env, ...ENV, MISSKEY_CONFIG_YML: 'default.yml', NODE_ENV: 'production' },
     encoding: 'utf8',
   })
-  if (r.status !== 0) log('migration output:', (r.stdout ?? '').slice(-800), (r.stderr ?? '').slice(-800))
+  if (r.status !== 0 || r.error) {
+    // Never mark migrations as done when they failed: a half-migrated schema
+    // would make core features fail in confusing ways later on. Fail loudly.
+    throw new Error('migration failed (status ' + r.status + '):\n' + (r.stdout ?? '').slice(-2000) + '\n' + (r.stderr ?? '').slice(-2000) + '\n' + (r.error?.message ?? ''))
+  }
   writeFileSync(done, new Date().toISOString())
 }
 
@@ -227,8 +231,16 @@ async function boot() {
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    if (!booting) booting = boot()
-    await booting
+    try {
+      if (!booting) booting = boot()
+      await booting
+    } catch (e) {
+      // A failed boot (e.g. migrations did not complete) must be visible rather
+      // than leaving the window hanging with no explanation.
+      const message = (e as Error)?.message ?? String(e)
+      log('boot failed:', message)
+      return new Response('Misskey failed to start: ' + message, { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    }
     const url = new URL(request.url)
     const headers = new Headers(request.headers)
     headers.set('host', 'acde.local')
