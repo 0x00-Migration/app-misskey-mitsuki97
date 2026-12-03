@@ -26,23 +26,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install acdev
         run: |
-          # The 1.2.3 Linux runtime tarball currently ships its binary as
-          # "acdev" while the installer checks for "acde". Normalise the name
-          # before the check so the pinned version installs cleanly.
-          curl -fsSL https://dl.0x00.community/agentcomputer/acdev/install.sh -o acdev-install.sh
-          python3 - <<'PY'
-          p = 'acdev-install.sh'
-          lines = open(p).readlines()
-          out, inserted = [], False
-          for line in lines:
-              out.append(line)
-              if 'untar ' in line and 'stage/runtime' in line and 'could not unpack' in line:
-                  out.append('  [ -f "$stage/runtime/acde" ] || mv "$stage/runtime/acdev" "$stage/runtime/acde"\n')
-                  inserted = True
-          assert inserted, 'acdev installer layout changed; review the runtime-name workaround'
-          open(p, 'w').writelines(out)
-          PY
-          sh acdev-install.sh --version "$ACDEV_VERSION" --no-modify-path
+          curl -fsSL https://dl.0x00.community/agentcomputer/acdev/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
           echo "$HOME/.acdev/bin" >> "$GITHUB_PATH"
       - run: acdev --version
       - run: bun install --frozen-lockfile
