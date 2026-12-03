@@ -1,0 +1,1 @@
+var e=`66e7e5a9-cd43-42cd-837d-12f47841fa34`,t=`Mi Ice Dark`,n=`syuilo`,r=`dark`,i={accent:`#47BFE8`,fgOnWhite:`@accent`,bg:`#212526`},a={id:e,name:t,author:n,base:r,props:i};export{n as author,r as base,a as default,e as id,t as name,i as props};

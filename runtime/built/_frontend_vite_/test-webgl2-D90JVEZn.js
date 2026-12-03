@@ -1,0 +1,1 @@
+(globalThis.OffscreenCanvas&&new OffscreenCanvas(1,1))?.getContext(`webgl2`)?self.postMessage({result:!0}):self.postMessage({result:!1});

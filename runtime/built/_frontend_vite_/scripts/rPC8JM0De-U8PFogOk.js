@@ -1,0 +1,1 @@
+import"./rPC8JM0De-CL0JA6zr.js";var e=window.document.getElementById(`misskey_clientCtx`),t=e&&e.textContent?JSON.parse(e.textContent):null;function n(e,t){return e!=null&&t in e&&e[t]!=null}export{t as n,n as t};

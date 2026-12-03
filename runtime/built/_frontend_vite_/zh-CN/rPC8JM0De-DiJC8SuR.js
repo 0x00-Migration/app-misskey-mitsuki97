@@ -1,0 +1,1 @@
+import{a as e}from"./rPC8JM0De-BWaJ3C7D.js";import{t}from"./rPC8JM0De-DR3TSGU8.js";import{i as n}from"./rPC8JM0De-BY3RhPyP.js";var r=e(t(),1);function i(e){let t;try{t=r.default.parse(e)}catch{throw Error(`Failed to parse theme json`)}if(!n(t))throw Error(`This theme is invaild`);return t}export{i as t};

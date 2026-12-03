@@ -1,0 +1,1 @@
+export{t as genOpenapiSpec}from"./gen-spec-Up2gXQim.js";

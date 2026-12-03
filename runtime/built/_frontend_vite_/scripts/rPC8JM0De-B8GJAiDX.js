@@ -1,0 +1,1 @@
+var e=`4eea646f-7afa-4645-83e9-83af0333cd37`,t=`Mi Light`,n=`syuilo`,r=`Default light theme`,i=`light`,a={bg:`#f9f9f9`,fg:`#676767`,fgOnWhite:`@accent`,divider:`#e8e8e8`,header:`:alpha<0.7<@panel`,navBg:`#fff`,panel:`#fff`,mentionMe:`rgb(0, 179, 70)`},o={id:e,name:t,author:n,desc:r,base:i,props:a};export{o as a,e as i,i as n,t as o,r,a as s,n as t};

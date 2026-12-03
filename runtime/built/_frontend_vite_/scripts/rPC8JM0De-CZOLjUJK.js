@@ -1,0 +1,1 @@
+var e=(e,t=0)=>{if(e==null)return`N/A`;if(e===0)return`0`;let n=[``,`K`,`M`,`G`,`T`,`P`,`E`,`Z`,`Y`,`R`,`Q`],r=e<0;r&&(e=-e);let i=Math.floor(Math.log(e)/Math.log(1e3));return(r?`-`:``)+(e/1e3**i).toFixed(t).replace(/(\.[1-9]*)0+$/,`$1`).replace(/\.$/,``)+(n[i]??`e+${i*3}`)};export{e as t};

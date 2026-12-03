@@ -1,0 +1,1 @@
+function e(e){let t=e||globalThis.window!==void 0&&globalThis;return!!(t&&(/Chromatic/.test(t.navigator.userAgent)||/chromatic=true/.test(t.location.href)))}export{e as t};

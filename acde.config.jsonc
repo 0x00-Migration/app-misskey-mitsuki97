@@ -1,118 +1,19 @@
 {
   "$schema": "./acde.config.schema.json",
-  // A window app: a plain web page (index.html), with an optional backend in server.ts. System features come from
-  // acde:* modules (import { fs } from 'acde:fs'), granted by capabilities. For editor types write
-  // /// <reference types="@acde/api/app" /> (the app modules; shell modules are only for desktops and their own apps).
   "type": "app",
   "id": "misskey",
   "label": "Misskey",
-  // icon: a freedesktop icon name (application-x-executable, accessories-calculator …) or an .svg / .png in the project (like "icon.svg"),
-  // copied into the package at build time.
   "icon": "dopame-chat",
-  "entry": "index.html",
+  "entry": "/",
   "size": [1100, 720],
   "multiple": true,
-  // capabilities: the system features the app uses. "fs": true gives the app's private folder and the folders the user
-  // picks for it; name public places in fs.roots, and declaring one is what gives the app access to it:
-  // "fs": { "roots": ["documents"] }
-  // (desktop, documents, downloads, music, pictures, videos).
   "capabilities": {},
-  // optional: capabilities the app can run without; they are not imported statically but taken with
-  // await import('acde:<name>'), which rejects where the platform lacks them.
   "optional": [],
-  // services: desktop services the app uses (import 'acde:<name>'); not the name of a system module.
   "services": [],
-  "actions": [
-    {
-      "name": "post_note",
-      "description": "Publish a note to the Misskey timeline. Requires text; optional imageName (label of an attached image) and replyToId (post as a reply to that note). Returns the created note id, text and createdAt.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "text": { "type": "string", "minLength": 1, "description": "Text content of the note" },
-          "imageName": { "type": "string", "description": "Optional label for an attached image" },
-          "replyToId": { "type": "string", "description": "Optional note id to reply to" }
-        },
-        "required": ["text"],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "text": { "type": "string" },
-          "createdAt": { "type": "string" }
-        }
-      },
-      "annotations": { "toolRisk": "risky" }
-    },
-    {
-      "name": "post_reply",
-      "description": "Reply to an existing note. Requires noteId (the note being replied to) and text (the reply body). Returns the created reply note.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "noteId": { "type": "string", "minLength": 1, "description": "Id of the note to reply to" },
-          "text": { "type": "string", "minLength": 1, "description": "Text of the reply" }
-        },
-        "required": ["noteId", "text"],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "replyToId": { "type": "string" },
-          "text": { "type": "string" }
-        }
-      },
-      "annotations": { "toolRisk": "risky" }
-    },
-    {
-      "name": "react_to_note",
-      "description": "Add or remove a reaction on a note. Requires noteId and reaction, which must be one of 👍 ❤️ 🎉. Calling again with the same reaction removes it. Returns noteId, reaction, count and reacted.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "noteId": { "type": "string", "minLength": 1, "description": "Id of the note to react to" },
-          "reaction": { "type": "string", "enum": ["👍", "❤️", "🎉"], "description": "The emoji reaction" }
-        },
-        "required": ["noteId", "reaction"],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "noteId": { "type": "string" },
-          "reaction": { "type": "string" },
-          "count": { "type": "integer" },
-          "reacted": { "type": "boolean" }
-        }
-      },
-      "annotations": { "toolRisk": "risky" }
-    },
-    {
-      "name": "follow_account",
-      "description": "Follow a user by username. Requires username of the account to follow. Returns followed: true on success.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "username": { "type": "string", "minLength": 1, "description": "Username of the account to follow" }
-        },
-        "required": ["username"],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "followed": { "type": "boolean" }
-        }
-      },
-      "annotations": { "toolRisk": "risky" }
-    }
-  ],
-  // requests: the private requests the app accepts (another app calls open('my-app', { kind: '<name>' }));
-  // schemes: the URL schemes whose links it opens (lower case, without the colon).
+  "backend": {
+    "entry": "server.ts",
+    "files": ["runtime", "vendor/services"]
+  },
   "requests": [],
   "schemes": []
 }

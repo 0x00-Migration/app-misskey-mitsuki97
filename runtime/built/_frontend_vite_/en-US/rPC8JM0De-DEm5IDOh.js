@@ -1,0 +1,1 @@
+var e=`213273e5-7d20-d5f0-6e36-1b6a4f67115c`,t=`Mi Sushi Light`,n=`syuilo`,r=`light`,i={accent:`#e36749`,bg:`#f0eee9`,fg:`#5f5f5f`,fgOnWhite:`@accent`,renote:`@accent`,link:`@accent`,mention:`@accent`,hashtag:`#229e82`},a={id:e,name:t,author:n,base:r,props:i};export{n as author,r as base,a as default,e as id,t as name,i as props};

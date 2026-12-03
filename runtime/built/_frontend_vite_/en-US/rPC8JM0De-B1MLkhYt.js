@@ -1,0 +1,1 @@
+var e=`/vite/assets/rPC8JM0De-DIJZM7gw.svg`;export{e as t};

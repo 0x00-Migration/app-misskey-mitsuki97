@@ -1,0 +1,1 @@
+function e(e){let t={};for(let n of e){let e=n.category??``;e in t||(t[e]=[]),t[e].push(n)}return t}export{e as t};

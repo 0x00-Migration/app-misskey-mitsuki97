@@ -1,0 +1,1 @@
+import{t as e}from"./rPC8JM0De-CgAZxQAq.js";var t=n=>{if(n==null)return null;let{backgroundColor:r}=window.getComputedStyle(n);return r&&e(r).getAlpha()!==0?r:t(n.parentElement)};export{t};

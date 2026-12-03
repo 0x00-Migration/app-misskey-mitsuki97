@@ -1,0 +1,1 @@
+function e(){return window.matchMedia(`(prefers-color-scheme: dark)`).matches}export{e as t};

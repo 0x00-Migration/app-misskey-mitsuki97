@@ -1,0 +1,1 @@
+const e={value:!1};export{e as t};

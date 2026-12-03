@@ -1,0 +1,81 @@
+{
+  "../icons-subsetter/built/tabler-icons-frontendEmbed.css": {
+    "file": "assets/rPC8JM0De-Cergw4x9.css",
+    "src": "../icons-subsetter/built/tabler-icons-frontendEmbed.css"
+  },
+  "../icons-subsetter/built/tabler-icons-frontendEmbed.woff2": {
+    "file": "assets/rPC8JM0De-jj04DM-4.woff2",
+    "src": "../icons-subsetter/built/tabler-icons-frontendEmbed.woff2"
+  },
+  "../icons-subsetter/built/tabler-icons.woff2": {
+    "file": "assets/rPC8JM0De-CqiDyPoo.woff2",
+    "src": "../icons-subsetter/built/tabler-icons.woff2"
+  },
+  "_rPC8JM0De-B8p37pY5.js": {
+    "file": "scripts/rPC8JM0De-B8p37pY5.js",
+    "name": "i18n",
+    "imports": [
+      "_rPC8JM0De-D6j5OM-Q.js"
+    ]
+  },
+  "_rPC8JM0De-C_qlF3Ka.js": {
+    "file": "scripts/rPC8JM0De-C_qlF3Ka.js",
+    "name": "server-context",
+    "imports": [
+      "_rPC8JM0De-D6j5OM-Q.js"
+    ]
+  },
+  "_rPC8JM0De-D6j5OM-Q.js": {
+    "file": "scripts/rPC8JM0De-D6j5OM-Q.js",
+    "name": "config"
+  },
+  "assets/dummy.png": {
+    "file": "assets/rPC8JM0De-Cqq1W_WT.png",
+    "src": "assets/dummy.png"
+  },
+  "src/boot.ts": {
+    "file": "scripts/rPC8JM0De-BOEgjIuK.js",
+    "name": "entry",
+    "src": "src/boot.ts",
+    "isEntry": true,
+    "imports": [
+      "_rPC8JM0De-C_qlF3Ka.js",
+      "_rPC8JM0De-D6j5OM-Q.js",
+      "_rPC8JM0De-B8p37pY5.js"
+    ],
+    "dynamicImports": [
+      "src/ui.vue"
+    ],
+    "css": [
+      "assets/rPC8JM0De-CcUB2TXX.css"
+    ]
+  },
+  "src/i18n.ts": {
+    "file": "scripts/rPC8JM0De-Dh932ppS.js",
+    "name": "i18n",
+    "src": "src/i18n.ts",
+    "isEntry": true,
+    "imports": [
+      "_rPC8JM0De-B8p37pY5.js"
+    ]
+  },
+  "src/ui.vue": {
+    "file": "scripts/rPC8JM0De-0rv99R69.js",
+    "name": "ui",
+    "src": "src/ui.vue",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rPC8JM0De-C_qlF3Ka.js",
+      "_rPC8JM0De-D6j5OM-Q.js",
+      "_rPC8JM0De-B8p37pY5.js"
+    ],
+    "css": [
+      "assets/rPC8JM0De-CsgM0v6p.css"
+    ],
+    "assets": [
+      "draw-blurhash-BNFjkRFQ.js",
+      "test-webgl2-D90JVEZn.js",
+      "assets/rPC8JM0De-Cqq1W_WT.png"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+var e=`a58a0abb-ff8c-476a-8dec-0ad7837e7e96`,t=`Mi Rainy Light`,n=`syuilo`,r=`light`,i={accent:`#5db0da`,bg:`rgb(246 248 249)`,fg:`#636b71`,fgOnWhite:`@accent`,panel:`#fff`,divider:`rgb(230 233 234)`,renote:`@accent`,link:`@accent`,mention:`@accent`,hashtag:`@accent`},a={id:e,name:t,author:n,base:r,props:i};export{n as author,r as base,a as default,e as id,t as name,i as props};

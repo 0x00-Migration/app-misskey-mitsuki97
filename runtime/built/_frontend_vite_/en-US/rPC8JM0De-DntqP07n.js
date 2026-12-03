@@ -1,0 +1,1 @@
+export{t as i18n,n as updateI18n}from"./rPC8JM0De-QRr12Ow6.js";
