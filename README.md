@@ -21,9 +21,14 @@ Applied as patches, one concern each:
   V8-API native extension the Dopame runtime cannot load; the four call sites use
   the standard `RegExp` API only through `new RE2(pattern, flags).test(text)`, so
   the import is replaced by `RegExp`.
-- **cluster → a single process.** The upstream cluster workers are replaced by
-  running the same bundle once with Misskey's own `MK_DISABLE_CLUSTERING=true`
-  switch, which the runtime adapter sets.
+- **cluster → 同一个打包文件换模式运行** (`patches/0002-cluster-to-spawn-*.patch`).
+    Upstream `cluster.fork()` implicitly re-executes the entry file; Dopame ships one
+    bundled backend, so the master spawns that same bundle with a `worker` argument
+    (`spawn(process.execPath, [process.argv[1], 'worker'], { stdio: [..., 'ipc'] })`).
+    `entry.ts` picks master/worker by `process.argv[2]`; the compiled bundle in
+    `runtime/` carries the same change. Clustering stays enabled (the adapter does
+    not set `MK_DISABLE_CLUSTERING`): on Linux the log shows `Starting 1 worker...` and
+    `Start worker process... pid: N`, with all core functions working.
 - **PostgreSQL 16 and Redis 7 ship in the app** under `vendor/services/`
   (Linux x86_64 binaries plus the shared libraries they need). They are
   initialised into the app data folder on first start: PostgreSQL over an AF_UNIX

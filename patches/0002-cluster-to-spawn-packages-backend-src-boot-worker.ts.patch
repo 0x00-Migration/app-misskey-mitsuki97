@@ -1,0 +1,22 @@
+--- a/packages/backend/src/boot/worker.ts
++++ b/packages/backend/src/boot/worker.ts
+@@ -3,7 +3,6 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ 
+-import cluster from 'node:cluster';
+ import Logger from '@/logger.js';
+ import { envOption } from '@/env.js';
+ import { loadConfig } from '@/config.js';
+@@ -52,8 +51,8 @@
+ 		await jobQueue();
+ 	}
+ 
+-	if (cluster.isWorker) {
+-		// Send a 'ready' message to parent process
+-		process.send!('ready');
++	// Started as `<same bundle> worker`, so the IPC channel to the master is always present here.
++	if (process.send != null) {
++		process.send('ready');
+ 	}
+ }

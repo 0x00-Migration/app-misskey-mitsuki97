@@ -192,7 +192,8 @@ function startBackend() {
       ...ENV,
       MISSKEY_CONFIG_YML: 'default.yml',
       NODE_ENV: 'production',
-      MK_DISABLE_CLUSTERING: 'true',
+      // Clustering stays on: the patched upstream starts workers as
+      // `<same bundle> worker` via spawn instead of node:cluster.fork().
     },
     stdio: 'inherit',
   })

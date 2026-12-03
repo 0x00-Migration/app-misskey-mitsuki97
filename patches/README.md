@@ -16,6 +16,7 @@ sh patches/apply.sh
 | Patch | Why |
 | --- | --- |
 | `0001-re2-to-js-*.patch` (4 files) | `re2` is a V8-API native extension that the Dopame runtime cannot load. Each import is replaced with a plain-JS `RegExp` (`const RE2 = RegExp`), which the code uses only via `new RE2(pattern, flags).test(text)`. |
+| `0002-cluster-to-spawn-*.patch` (3 files) | Node's `cluster.fork()` re-executes the entry file implicitly. Dopame runs one bundled file, so the master now spawns that **same bundle in worker mode**: `spawn(process.execPath, [process.argv[1], 'worker'], { stdio: [..., 'ipc'] })`. `entry.ts` detects `process.argv[2] === 'worker'` instead of `cluster.isPrimary/isWorker`; `worker.ts` reports `ready` over the IPC channel. This is "同一个打包文件换模式运行", not clustering being disabled. |
 
 ## Native-module and service handling (not source patches)
 
@@ -28,6 +29,11 @@ upstream source, and are shipped in the app adapter (`src/` / `server.ts`) and
 - `postgres`/`initdb` have their compile-time sharedir rewritten from
   `/usr/share/postgresql/16` to a writable path; the bundled `share/` directory
   is linked there at startup.
-- cluster workers run from the same built entry in a single process via
-  `MK_DISABLE_CLUSTERING=true` (Misskey's own switch).
+- The compiled bundle in `runtime/packages/backend/built/` carries the same
+  cluster-to-spawn change as the TS patches (minified JS cannot be rebuilt from
+  source in the app: `entry: "/"` does not run build scripts). The adapter does
+  **not** set `MK_DISABLE_CLUSTERING`, so the master really spawns worker
+  processes of the same bundled file. Verified in Linux: `disableClustering:
+  false`, `Starting 1 worker...`, `Start worker process... pid: N`, with all
+  core functions working.
 - federation (ActivityPub / remote instances) is out of scope and disabled.
