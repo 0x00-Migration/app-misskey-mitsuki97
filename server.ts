@@ -135,12 +135,19 @@ function migrate() {
   const done = join(DATA, '.migrated')
   if (existsSync(done)) return
   log('running migrations')
+  const migEnv: Record<string, string> = { ...process.env } as Record<string, string>
+  delete migEnv.NODE_OPTIONS
+  delete migEnv.BUN_OPTIONS
+  Object.assign(migEnv, ENV, {
+    MISSKEY_CONFIG_YML: 'default.yml',
+    NODE_ENV: 'production',
+  })
   const r = spawnSync(process.execPath, [
     join(RUNTIME, 'node_modules', 'typeorm', 'cli.js'),
     'migration:run', '-d', './ormconfig.js',
   ], {
     cwd: join(RUNTIME, 'packages', 'backend'),
-    env: { ...process.env, ...ENV, MISSKEY_CONFIG_YML: 'default.yml', NODE_ENV: 'production' },
+    env: migEnv,
     encoding: 'utf8',
   })
   if (r.status !== 0 || r.error) {
@@ -181,14 +188,20 @@ async function waitForBackend() {
 
 function startBackend() {
   log('starting the Misskey backend')
+  // acdev's preload (NODE_OPTIONS/--require acde-listen.js) must NOT be
+  // inherited by the real Misskey backend: it would rewrite that child's
+  // listen(3000) into the app socket too, colliding with our proxy. The real
+  // backend must own a real TCP port so the proxy can reach it over loopback.
+  const childEnv: Record<string, string> = { ...process.env } as Record<string, string>
+  delete childEnv.NODE_OPTIONS
+  delete childEnv.BUN_OPTIONS
+  Object.assign(childEnv, ENV, {
+    MISSKEY_CONFIG_YML: 'default.yml',
+    NODE_ENV: 'production',
+  })
   backend = spawn(process.execPath, [join(RUNTIME, 'packages', 'backend', 'built', 'entry.js')], {
     cwd: RUNTIME,
-    env: {
-      ...process.env,
-      ...ENV,
-      MISSKEY_CONFIG_YML: 'default.yml',
-      NODE_ENV: 'production',
-    },
+    env: childEnv,
     stdio: 'inherit',
   })
   backend.on('exit', (code) => { log('backend exited', code); backend = null })
