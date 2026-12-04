@@ -15,18 +15,17 @@ import { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { createServer as createNetServer, connect as netConnect, type Socket } from 'node:net'
+import { connect as netConnect, type Socket } from 'node:net'
 import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 
-function pickPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = createNetServer()
-    s.once('error', reject)
-    s.listen(0, '127.0.0.1', () => {
-      const a = s.address()
-      s.close(() => (a && typeof a === 'object' ? resolve(a.port) : reject(new Error('no free port'))))
-    })
-  })
+// Under acdev's preload every net.Server.listen() — including our own port
+// probe — is redirected to the app's private socket, so probing with port 0
+// returns no TCP port. Derive a stable loopback port from the app id instead.
+function redisPort(): number {
+  const id = process.env.ACDE_APP_ID ?? 'misskey'
+  let h = 0
+  for (let i = 0; i < id.length; i++) h = (Math.imul(h, 31) + id.charCodeAt(i)) >>> 0
+  return 20000 + (h % 40000)
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -102,7 +101,7 @@ async function startServices() {
   sh(join(PG_BIN, 'createdb'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-O', 'misskey', 'misskey'], { quiet: true })
 
   log('starting Redis')
-  REDIS_PORT = await pickPort()
+  REDIS_PORT = redisPort()
   sh(REDIS_BIN, ['--port', String(REDIS_PORT), '--bind', '127.0.0.1', '--daemonize', 'yes', '--dir', REDIS_DATA], { quiet: true })
 }
 
