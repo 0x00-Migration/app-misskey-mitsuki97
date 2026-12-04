@@ -3,18 +3,24 @@
  *
  * Boots the PostgreSQL 16 and Redis 7 shipped in vendor/services, unpacks the
  * archived production dependencies, applies the upstream migrations once, then
- * starts the real Misskey backend and proxies every request to it.
+ * starts the real Misskey backend and proxies every request to it — including
+ * the /streaming WebSocket upgrade that the live timeline needs.
+ *
+ * This backend uses acdev listen() mode, not export-default-fetch: the runtime
+ * forwards both HTTP requests and WebSocket upgrades to the socket opened
+ * below. A fetch() handler cannot relay an Upgrade (101) response.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { createServer } from 'node:net'
+import { createServer as createNetServer, connect as netConnect, type Socket } from 'node:net'
+import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 
 function pickPort(): Promise<number> {
   return new Promise((resolve, reject) => {
-    const s = createServer()
+    const s = createNetServer()
     s.once('error', reject)
     s.listen(0, '127.0.0.1', () => {
       const a = s.address()
@@ -39,10 +45,10 @@ const SOCK_DIR = join(DATA, 'sockets')
 const PG_DATA = join(DATA, 'pg')
 const REDIS_DATA = join(DATA, 'redis')
 const PG_SOCK = join(SOCK_DIR, 'pg')
-// PostgreSQL is reached only over its unix socket (no TCP), so a fixed port is
-// enough; Redis and Misskey need loopback TCP ports picked at start-up.
 const PG_PORT = 5432
 const MISSKEY_PORT = 3000
+// acdev preload turns this listen() into the app socket; window traffic lands here.
+const LISTEN_PORT = Number(process.env.PORT ?? 3000)
 let REDIS_PORT = 0
 
 let backend: ChildProcess | null = null
@@ -77,17 +83,11 @@ async function startServices() {
   mkdirSync(PG_DATA, { recursive: true })
   mkdirSync(REDIS_DATA, { recursive: true })
   mkdirSync(PG_SOCK, { recursive: true })
-
-  // The PostgreSQL binaries carry a compile-time sharedir of /var/tmp/mks/16.
-  // Point it at the bundled share directory; recreate it every boot so a stale
-  // link from a previous install cannot break initdb.
   try {
     mkdirSync('/var/tmp/mks', { recursive: true })
     try { unlinkSync('/var/tmp/mks/16') } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
     symlinkSync(PG_SHARE, '/var/tmp/mks/16')
-    if (!existsSync(join('/var/tmp/mks/16', 'timezonesets'))) {
-      log('warning: bundled share directory looks incomplete')
-    }
+    if (!existsSync(join('/var/tmp/mks/16', 'timezonesets'))) log('warning: bundled share directory looks incomplete')
   } catch (e) { log('could not link the PostgreSQL share directory:', (e as Error).message) }
 
   if (!existsSync(join(PG_DATA, 'PG_VERSION'))) {
@@ -95,8 +95,6 @@ async function startServices() {
     sh(join(PG_BIN, 'initdb'), ['-L', PG_SHARE, '-D', PG_DATA, '-A', 'trust', '--no-locale', '-E', 'UTF8'], { quiet: true })
   }
   log('starting PostgreSQL')
-  // listen on the app's unix socket only: no TCP port, so several instances can
-  // run side by side and nothing is reachable from outside the app.
   sh(join(PG_BIN, 'pg_ctl'), ['-D', PG_DATA, '-o', '-k ' + PG_SOCK + " -h '' -p " + PG_PORT, '-l', join(DATA, 'pg.log'), 'start'], { quiet: true })
 
   const owner = process.env.USER ?? 'dopame'
@@ -147,17 +145,12 @@ function migrate() {
     encoding: 'utf8',
   })
   if (r.status !== 0 || r.error) {
-    // Never mark migrations as done when they failed: a half-migrated schema
-    // would make core features fail in confusing ways later on. Fail loudly.
     throw new Error('migration failed (status ' + r.status + '):\n' + (r.stdout ?? '').slice(-2000) + '\n' + (r.stderr ?? '').slice(-2000) + '\n' + (r.error?.message ?? ''))
   }
   writeFileSync(done, new Date().toISOString())
 }
 
 function openRegistration() {
-  // The meta row created by the migrations keeps registration closed. This app
-  // is a self-contained local instance, so the first account must be able to
-  // sign up; run this every boot because the row is recreated with the schema.
   sh(join(PG_BIN, 'psql'), [
     '-h', PG_SOCK, '-p', String(PG_PORT), '-U', 'misskey', '-d', 'misskey', '-c',
     'UPDATE meta SET "disableRegistration" = false, "emailRequiredForSignup" = false;',
@@ -170,7 +163,7 @@ function stopBackend(): Promise<void> {
     const child = backend
     child.once('exit', () => resolve())
     child.kill('SIGTERM')
-    setTimeout(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } resolve() }, 5000)
+    setTimeout(() => { try { child.kill('SIGKILL') } catch { /* gone */ } resolve() }, 5000)
   })
 }
 
@@ -196,8 +189,6 @@ function startBackend() {
       ...ENV,
       MISSKEY_CONFIG_YML: 'default.yml',
       NODE_ENV: 'production',
-      // Clustering stays on: the patched upstream starts workers as
-      // `<same bundle> worker` via spawn instead of node:cluster.fork().
     },
     stdio: 'inherit',
   })
@@ -209,15 +200,9 @@ async function boot() {
   await startServices()
   writeConfig()
   migrate()
-
-  // On a fresh data directory the meta row does not exist until the backend has
-  // booted once, and the running backend caches meta in memory. So: boot it,
-  // wait until it answers, open registration in the database, then restart it
-  // so the cached meta is reread.
   const firstBoot = !existsSync(join(DATA, '.registration-opened'))
   startBackend()
   if (!(await waitForBackend())) { log('backend did not answer in time'); return }
-
   if (firstBoot) {
     openRegistration()
     log('restarting the backend to apply the registration setting')
@@ -229,30 +214,73 @@ async function boot() {
   log('backend is up')
 }
 
-export default {
-  async fetch(request: Request): Promise<Response> {
-    try {
-      if (!booting) booting = boot()
-      await booting
-    } catch (e) {
-      // A failed boot (e.g. migrations did not complete) must be visible rather
-      // than leaving the window hanging with no explanation.
-      const message = (e as Error)?.message ?? String(e)
-      log('boot failed:', message)
-      return new Response('Misskey failed to start: ' + message, { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
-    }
-    const url = new URL(request.url)
-    const headers = new Headers(request.headers)
-    headers.set('host', 'acde.local')
-    const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body
-    const res = await fetch('http://127.0.0.1:' + MISSKEY_PORT + url.pathname + url.search, {
-      method: request.method,
-      headers,
-      body,
-      // @ts-expect-error duplex is required for streaming request bodies
-      duplex: 'half',
-      redirect: 'manual',
-    })
-    return new Response(res.body, { status: res.status, headers: res.headers })
-  },
+/* ---------- reverse proxy (HTTP + WebSocket upgrade) ---------- */
+
+async function ready(): Promise<boolean> {
+  try {
+    if (!booting) booting = boot()
+    await booting
+    return true
+  } catch (e) {
+    log('boot failed:', (e as Error)?.message ?? String(e))
+    return false
+  }
 }
+
+function proxyHttp(req: IncomingMessage, res: ServerResponse) {
+  ready().then((ok) => {
+    if (!ok) {
+      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('Misskey failed to start')
+      return
+    }
+    const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: 'acde.local' }
+    const up = httpRequest({
+      hostname: '127.0.0.1',
+      port: MISSKEY_PORT,
+      method: req.method,
+      path: req.url,
+      headers,
+    }, (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+      upRes.pipe(res)
+    })
+    up.on('error', (e) => {
+      log('proxy error:', e.message)
+      if (!res.headersSent) res.writeHead(502)
+      res.end()
+    })
+    req.pipe(up)
+  })
+}
+
+function proxyUpgrade(req: IncomingMessage, client: Socket, head: Buffer) {
+  ready().then((ok) => {
+    if (!ok) { client.destroy(); return }
+    const up: Socket = netConnect(MISSKEY_PORT, '127.0.0.1')
+    up.on('connect', () => {
+      // Replay the upgrade request verbatim so Misskey's /streaming handler
+      // sees the real path, token and WebSocket headers.
+      up.write(`${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`)
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (v === undefined) continue
+        if (Array.isArray(v)) for (const one of v) up.write(`${k}: ${one}\r\n`)
+        else up.write(`${k}: ${v}\r\n`)
+      }
+      up.write('\r\n')
+      if (head && head.length) up.write(head)
+      client.pipe(up)
+      up.pipe(client)
+    })
+    up.on('error', () => client.destroy())
+    client.on('error', () => up.destroy())
+    client.on('close', () => up.destroy())
+    up.on('close', () => client.destroy())
+  })
+}
+
+const server = createHttpServer(proxyHttp)
+server.on('upgrade', proxyUpgrade)
+// acdev's preload turns this listen() into the app socket; the runtime
+// forwards HTTP requests and WebSocket upgrades to it.
+server.listen(LISTEN_PORT, () => log(`proxy listening on ${LISTEN_PORT} -> Misskey ${MISSKEY_PORT}`))

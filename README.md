@@ -56,23 +56,32 @@ cached setting is reread.
 
 ## Checking the core features
 
-Install only this app on a clean Dopame OS and open it:
+Install only this app on a clean Dopame OS and open it in a browser. All four
+checks are done in the UI — no API calls, console commands or external tools
+are needed.
 
-1. **First account becomes admin.** Register the first username on the signup
-   page. The account is returned with `isAdmin: true`, and `meta.rootUserId`
-   equals that user's id.
-2. **Post with an image, reply and react.** Upload a PNG to the drive, create a
-   note with that `fileIds` entry — the note renders the image from `/files/...`.
-   Reply to the note and add a 👍 / ❤️ / 🎉 reaction; the note's `reactions`
-   counter increases and the author receives a notification.
-3. **Two windows update live.** Both windows subscribe to the home timeline over
-   the `/streaming` WebSocket (`homeTimeline` channel). A note posted in one
-   appears in the other without a reload, pushed by the server rather than
-   polled.
-4. **Follow and notifications.** Follow another account, and that account's
-   notification list gains a `follow` entry; a reply and a reaction produce
-   `reply` and `reaction` entries the same way.
+1. **First account becomes admin.** On the signup page, register the first
+   username (for example `alice`) and log in. Open Settings → Account; the
+   account shows the administrator role. In Misskey the first registered
+   account is the instance owner, so this happens automatically.
 
+2. **Post with an image, reply, react.** On the home page, use the note box:
+   attach a PNG and publish the note — the image appears in the post on the
+   timeline. Click the reply button on that note and publish a reply; then
+   click a reaction (👍, ❤️ or 🎉). The reaction count increases and a
+   notification appears in the notification panel.
+
+3. **Two windows update live.** Open the app in **two browser windows**, both
+   logged in and showing the home timeline. In window A publish a note. Within
+   a few seconds it appears in window B **without any refresh or reload**. The
+   update is pushed over Misskey's real WebSocket streaming channel
+   (`/streaming`, home timeline) — there is no polling.
+
+4. **Follow and notifications.** Register a second account in a private
+   browser window. From the first account open the second account's profile
+   and click Follow. Switch to the second account: its notification panel shows
+   a new follow notification without a reload. Replies and reactions produce
+   reply and reaction notifications the same way.
 ## Manager AI
 
 Not declared. This app uses `entry: "/"` with the real Misskey frontend
