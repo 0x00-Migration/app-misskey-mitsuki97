@@ -11,7 +11,7 @@
  * below. A fetch() handler cannot relay an Upgrade (101) response.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
@@ -29,8 +29,11 @@ function redisPort(): number {
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const RUNTIME = join(HERE, 'runtime')
-const ROOT = join(HERE, '..')
+const BUNDLED_RUNTIME = join(HERE, 'runtime')
+const DATA = process.env.ACDE_APP_DATA ?? process.cwd()
+const RUNTIME = join(DATA, 'runtime')
+const RUNTIME_VERSION = 'misskey-2026.11.1-dopame-4'
+const SERVICE_LOADER = '/tmp/ld'
 // acdev copies both runtime/ and vendor/services into backend/, next to server.js
 const SERVICES = join(HERE, 'vendor', 'services')
 const PG_BIN = join(SERVICES, 'pg', 'bin')
@@ -39,7 +42,6 @@ const PG_SHARE = join(SERVICES, 'pg', 'share')
 const REDIS_BIN = join(SERVICES, 'redis', 'redis-server')
 const REDIS_LIB = join(SERVICES, 'redis')
 
-const DATA = process.env.ACDE_APP_DATA ?? join(ROOT, 'data')
 const SOCK_DIR = join(DATA, 'sockets')
 const PG_DATA = join(DATA, 'pg')
 const REDIS_DATA = join(DATA, 'redis')
@@ -51,23 +53,72 @@ const LISTEN_PORT = Number(process.env.PORT ?? 3000)
 let REDIS_PORT = 0
 
 let backend: ChildProcess | null = null
+let postgres: ChildProcess | null = null
+let redis: ChildProcess | null = null
 let booting: Promise<void> | null = null
 
 function log(...a: unknown[]) { console.log('[misskey]', ...a) }
 
-const ENV = { LD_LIBRARY_PATH: PG_LIB + ':' + REDIS_LIB }
+const SERVICE_ENV = { LD_LIBRARY_PATH: PG_LIB + ':' + REDIS_LIB }
 
-function sh(cmd: string, args: string[], opts: { quiet?: boolean; cwd?: string } = {}) {
+function portListening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = netConnect({ host: '127.0.0.1', port })
+    socket.setTimeout(500)
+    socket.once('connect', () => { socket.destroy(); resolve(true) })
+    socket.once('error', () => resolve(false))
+    socket.once('timeout', () => { socket.destroy(); resolve(false) })
+  })
+}
+
+function unixSocketListening(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = netConnect(path)
+    socket.setTimeout(500)
+    socket.once('connect', () => { socket.destroy(); resolve(true) })
+    socket.once('error', () => resolve(false))
+    socket.once('timeout', () => { socket.destroy(); resolve(false) })
+  })
+}
+
+function sh(cmd: string, args: string[], opts: { quiet?: boolean; cwd?: string; env?: Record<string, string> } = {}) {
   const r = spawnSync(cmd, args, {
     cwd: opts.cwd,
-    env: { ...process.env, ...ENV },
+    env: { ...process.env, ...opts.env },
     encoding: 'utf8',
     stdio: opts.quiet ? 'pipe' : 'inherit',
   })
-  if (r.status !== 0 && !opts.quiet) {
-    throw new Error(cmd + ' ' + args.join(' ') + ' -> ' + r.status + '\n' + (r.stderr ?? ''))
+  if (r.status !== 0 || r.error) {
+    throw new Error([
+      cmd + ' ' + args.join(' ') + ' -> ' + (r.status ?? 'spawn failed'),
+      r.error?.message,
+      r.stdout?.slice(-4000),
+      r.stderr?.slice(-4000),
+    ].filter(Boolean).join('\n'))
   }
   return r
+}
+
+function prepareRuntime() {
+  const marker = join(RUNTIME, '.dopame-runtime-version')
+  if (existsSync(marker) && readFileSync(marker, 'utf8') === RUNTIME_VERSION) return
+
+  mkdirSync(DATA, { recursive: true })
+  const staging = join(DATA, '.runtime-staging')
+  rmSync(staging, { recursive: true, force: true })
+  log('copying bundled runtime into writable app data')
+  cpSync(BUNDLED_RUNTIME, staging, { recursive: true })
+  writeFileSync(join(staging, '.dopame-runtime-version'), RUNTIME_VERSION)
+  rmSync(RUNTIME, { recursive: true, force: true })
+  renameSync(staging, RUNTIME)
+}
+
+function prepareServiceLoader() {
+  const maps = readFileSync('/proc/self/maps', 'utf8')
+  const loader = maps.match(/(?:^|\s)(\/[^\s]*\/ld-linux-x86-64\.so\.2)(?: \(deleted\))?$/m)?.[1]
+  if (!loader || !existsSync(loader)) throw new Error('could not find the running Linux dynamic loader')
+  copyFileSync(loader, SERVICE_LOADER)
+  chmodSync(SERVICE_LOADER, 0o755)
 }
 
 function unpackDeps() {
@@ -91,23 +142,78 @@ async function startServices() {
 
   if (!existsSync(join(PG_DATA, 'PG_VERSION'))) {
     log('initialising PostgreSQL')
-    sh(join(PG_BIN, 'initdb'), ['-L', PG_SHARE, '-D', PG_DATA, '-A', 'trust', '--no-locale', '-E', 'UTF8'], { quiet: true })
+    sh(join(PG_BIN, 'initdb'), ['-L', PG_SHARE, '-D', PG_DATA, '-A', 'trust', '--no-locale', '-E', 'UTF8'], { quiet: true, env: SERVICE_ENV })
   }
-  log('starting PostgreSQL')
-  sh(join(PG_BIN, 'pg_ctl'), ['-D', PG_DATA, '-o', '-k ' + PG_SOCK + " -h '' -p " + PG_PORT, '-l', join(DATA, 'pg.log'), 'start'], { quiet: true })
+  const pgSocket = join(PG_SOCK, '.s.PGSQL.' + PG_PORT)
+  if (!(await unixSocketListening(pgSocket))) {
+    const pidFile = join(PG_DATA, 'postmaster.pid')
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, 'utf8').split('\n')[0])
+      let isPostgres = false
+      if (Number.isInteger(pid) && pid > 1) {
+        try {
+          const command = readFileSync('/proc/' + pid + '/cmdline', 'utf8').replaceAll('\0', ' ')
+          isPostgres = command.includes('postgres') && command.includes(PG_DATA)
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+        }
+      }
+      if (!isPostgres) {
+        log('removing stale PostgreSQL PID file')
+        unlinkSync(pidFile)
+      }
+    }
+    log('starting PostgreSQL')
+    postgres = spawn(join(PG_BIN, 'postgres'), [
+      '-D', PG_DATA, '-k', PG_SOCK, '-h', '', '-p', String(PG_PORT),
+    ], {
+      env: { ...process.env, ...SERVICE_ENV },
+      stdio: 'ignore',
+    })
+    postgres.on('exit', (code) => { log('PostgreSQL exited', code); postgres = null })
+    for (let i = 0; i < 60 && !(await unixSocketListening(pgSocket)); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    if (!(await unixSocketListening(pgSocket))) throw new Error('PostgreSQL did not open its socket')
+  } else {
+    log('PostgreSQL is already running')
+  }
 
   const owner = process.env.USER ?? 'dopame'
-  sh(join(PG_BIN, 'psql'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-d', 'postgres', '-c', 'CREATE USER misskey SUPERUSER;'], { quiet: true })
-  sh(join(PG_BIN, 'createdb'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-O', 'misskey', 'misskey'], { quiet: true })
+  const roleExists = sh(join(PG_BIN, 'psql'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-d', 'postgres', '-Atqc', "SELECT 1 FROM pg_roles WHERE rolname = 'misskey'"], { quiet: true, env: SERVICE_ENV }).stdout?.trim() === '1'
+  if (!roleExists) {
+    sh(join(PG_BIN, 'psql'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-d', 'postgres', '-c', 'CREATE USER misskey SUPERUSER;'], { quiet: true, env: SERVICE_ENV })
+  }
+  const databaseExists = sh(join(PG_BIN, 'psql'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-d', 'postgres', '-Atqc', "SELECT 1 FROM pg_database WHERE datname = 'misskey'"], { quiet: true, env: SERVICE_ENV }).stdout?.trim() === '1'
+  if (!databaseExists) {
+    sh(join(PG_BIN, 'createdb'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-O', 'misskey', 'misskey'], { quiet: true, env: SERVICE_ENV })
+  }
 
-  log('starting Redis')
   REDIS_PORT = redisPort()
-  sh(REDIS_BIN, ['--port', String(REDIS_PORT), '--bind', '127.0.0.1', '--daemonize', 'yes', '--dir', REDIS_DATA], { quiet: true })
+  if (await portListening(REDIS_PORT)) {
+    log('Redis is already running')
+  } else {
+    log('starting Redis')
+    redis = spawn(REDIS_BIN, [
+      '--port', String(REDIS_PORT), '--bind', '127.0.0.1', '--dir', REDIS_DATA,
+    ], {
+      env: { ...process.env, ...SERVICE_ENV },
+      stdio: 'ignore',
+    })
+    redis.on('exit', (code) => { log('Redis exited', code); redis = null })
+    for (let i = 0; i < 60 && !(await portListening(REDIS_PORT)); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    if (!(await portListening(REDIS_PORT))) throw new Error('Redis did not open its port')
+  }
 }
 
 function writeConfig() {
   const cfgDir = join(RUNTIME, '.config')
   mkdirSync(cfgDir, { recursive: true })
+  const configPath = join(cfgDir, 'default.yml')
+  const previous = existsSync(configPath) ? readFileSync(configPath, 'utf8') : ''
+  const secret = previous.match(/^secret:\s*(\S+)$/m)?.[1] ?? randomBytes(32).toString('hex')
   const yml = [
     'url: http://acde.local/',
     'port: ' + MISSKEY_PORT,
@@ -126,9 +232,9 @@ function writeConfig() {
     '  password: null',
     '  db: 0',
     'id: aid',
-    'secret: ' + randomBytes(32).toString('hex'),
+    'secret: ' + secret,
   ].join('\n')
-  writeFileSync(join(cfgDir, 'default.yml'), yml + '\n')
+  writeFileSync(configPath, yml + '\n')
 }
 
 function migrate() {
@@ -138,7 +244,7 @@ function migrate() {
   const migEnv: Record<string, string> = { ...process.env } as Record<string, string>
   delete migEnv.NODE_OPTIONS
   delete migEnv.BUN_OPTIONS
-  Object.assign(migEnv, ENV, {
+  Object.assign(migEnv, {
     MISSKEY_CONFIG_YML: 'default.yml',
     NODE_ENV: 'production',
   })
@@ -160,7 +266,7 @@ function openRegistration() {
   sh(join(PG_BIN, 'psql'), [
     '-h', PG_SOCK, '-p', String(PG_PORT), '-U', 'misskey', '-d', 'misskey', '-c',
     'UPDATE meta SET "disableRegistration" = false, "emailRequiredForSignup" = false;',
-  ], { quiet: true })
+  ], { quiet: true, env: SERVICE_ENV })
 }
 
 function stopBackend(): Promise<void> {
@@ -195,7 +301,8 @@ function startBackend() {
   const childEnv: Record<string, string> = { ...process.env } as Record<string, string>
   delete childEnv.NODE_OPTIONS
   delete childEnv.BUN_OPTIONS
-  Object.assign(childEnv, ENV, {
+  Object.assign(childEnv, {
+    LD_LIBRARY_PATH: PG_LIB + ':' + REDIS_LIB,
     MISSKEY_CONFIG_YML: 'default.yml',
     NODE_ENV: 'production',
   })
@@ -208,19 +315,27 @@ function startBackend() {
 }
 
 async function boot() {
+  prepareRuntime()
+  prepareServiceLoader()
   unpackDeps()
   await startServices()
   writeConfig()
   migrate()
   const firstBoot = !existsSync(join(DATA, '.registration-opened'))
   startBackend()
-  if (!(await waitForBackend())) { log('backend did not answer in time'); return }
+  if (!(await waitForBackend())) {
+    await stopBackend()
+    throw new Error('Misskey backend did not answer within 180 seconds')
+  }
   if (firstBoot) {
     openRegistration()
     log('restarting the backend to apply the registration setting')
     await stopBackend()
     startBackend()
-    if (!(await waitForBackend())) { log('backend did not come back'); return }
+    if (!(await waitForBackend())) {
+      await stopBackend()
+      throw new Error('Misskey backend did not restart after enabling registration')
+    }
     writeFileSync(join(DATA, '.registration-opened'), new Date().toISOString())
   }
   log('backend is up')
@@ -234,6 +349,7 @@ async function ready(): Promise<boolean> {
     await booting
     return true
   } catch (e) {
+    booting = null
     log('boot failed:', (e as Error)?.message ?? String(e))
     return false
   }
@@ -247,6 +363,9 @@ function proxyHttp(req: IncomingMessage, res: ServerResponse) {
       return
     }
     const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: 'acde.local' }
+    if (req.method === 'GET' && !/\.[^/]+(?:\?|$)/.test(req.url ?? '')) {
+      headers['accept-encoding'] = 'identity'
+    }
     const up = httpRequest({
       hostname: '127.0.0.1',
       port: MISSKEY_PORT,
@@ -254,8 +373,46 @@ function proxyHttp(req: IncomingMessage, res: ServerResponse) {
       path: req.url,
       headers,
     }, (upRes) => {
-      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
-      upRes.pipe(res)
+      const contentType = upRes.headers['content-type'] ?? ''
+      if (!String(contentType).includes('text/html')) {
+        res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+        upRes.pipe(res)
+        return
+      }
+
+      const chunks: Buffer[] = []
+      upRes.on('data', (chunk: Buffer) => chunks.push(chunk))
+      upRes.on('end', () => {
+        const bridge = `<script type="module">
+import { open } from 'acde:open'
+import { window as self } from 'acde:window'
+
+self.on('request', (request) => {
+  if (request.kind === 'open-page' && typeof request.url === 'string') {
+    const url = new URL(request.url, location.href)
+    if (url.origin === location.origin && url.href !== location.href) location.href = url.href
+  }
+})
+
+const nativeOpen = window.open?.bind(window)
+window.open = (url, target, features) => {
+  const destination = new URL(String(url ?? ''), location.href)
+  if (destination.origin === location.origin) {
+    void open('misskey', { kind: 'open-page', url: destination.href })
+      .catch((error) => console.error('[dopame] could not open Misskey window', error))
+    return null
+  }
+  return nativeOpen?.(url, target, features) ?? null
+}
+</script>`
+        const html = Buffer.concat(chunks).toString('utf8').replace(/<\/head>/i, `${bridge}</head>`)
+        const responseHeaders = { ...upRes.headers }
+        delete responseHeaders['content-length']
+        delete responseHeaders['transfer-encoding']
+        responseHeaders['content-length'] = Buffer.byteLength(html)
+        res.writeHead(upRes.statusCode ?? 502, responseHeaders)
+        res.end(html)
+      })
     })
     up.on('error', (e) => {
       log('proxy error:', e.message)

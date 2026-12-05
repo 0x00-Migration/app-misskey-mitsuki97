@@ -7,13 +7,15 @@
   "entry": "/",
   "size": [1100, 720],
   "multiple": true,
-  "capabilities": {},
+  "capabilities": {
+    "open": ["misskey"]
+  },
   "optional": [],
   "services": [],
   "backend": {
     "entry": "server.ts",
     "files": ["runtime", "vendor/services"]
   },
-  "requests": [],
+  "requests": ["open-page"],
   "schemes": []
 }

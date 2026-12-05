@@ -45,14 +45,22 @@ Applied as patches, one concern each:
 | PostgreSQL | 16.15 | `initdb` into `ACDE_APP_DATA/pg`; `pg_ctl` listens on `ACDE_APP_DATA/sockets/pg` with TCP disabled |
 | Redis | 7.0.15 | `redis-server --port <free> --bind 127.0.0.1` |
 
+The service dependency bundle includes Dopame-compatible `libreadline.so.8`
+(GNU Readline 8.3p3, GPL-3.0-or-later) and `libtinfo.so.6` (ncurses 6.6,
+permissive ncurses license). They come from the Dopame guest's Nix store; the
+same SONAMEs from Ubuntu 24.04 are ABI-incompatible with Dopame's shell and
+must not replace them. Other PostgreSQL and Redis shared libraries are resolved
+from their bundled runtime dependencies.
+
 `server.ts` is the adapter: it unpacks the archived production dependencies
-(`runtime/node_modules.tar.xz`), starts both services, writes
-`runtime/.config/default.yml` with `url: http://acde.local/` and a freshly
-generated secret (no secret is committed), runs the upstream migrations once,
-then starts `runtime/packages/backend/built/entry.js` and proxies every request
-to it. On a fresh data folder the meta row only exists after the backend's first
-boot, so the adapter opens registration and restarts the backend once so the
-cached setting is reread.
+(`runtime/node_modules.tar.xz`) into the writable app data directory, starts
+both services as foreground child processes, writes
+`runtime/.config/default.yml` with `url: http://acde.local/` and a secret that
+is generated once and preserved in app data (no secret is committed), runs the
+upstream migrations once, then starts `runtime/packages/backend/built/entry.js`
+and proxies every request to it. On a fresh data folder the meta row only exists
+after the backend's first boot, so the adapter opens registration and restarts
+the backend once so the cached setting is reread.
 
 ## Checking the core features
 
