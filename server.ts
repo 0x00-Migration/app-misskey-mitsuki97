@@ -405,7 +405,13 @@ window.open = (url, target, features) => {
   return nativeOpen?.(url, target, features) ?? null
 }
 </script>`
-        const html = Buffer.concat(chunks).toString('utf8').replace(/<\/head>/i, `${bridge}</head>`)
+        const html = Buffer.concat(chunks).toString('utf8')
+          // Dopame only imports ES modules from files in the app package. Misskey's
+          // production loader normally imports these same bundled files over HTTP.
+          .replaceAll('/vite/', '/app/misskey/backend/runtime/built/_frontend_vite_/')
+          .replaceAll('/embed_vite/', '/app/misskey/backend/runtime/built/_frontend_embed_vite_/')
+          .replaceAll('/static-assets/', '/app/misskey/backend/runtime/packages/backend/assets/')
+          .replace(/<\/head>/i, `${bridge}</head>`)
         const responseHeaders = { ...upRes.headers }
         delete responseHeaders['content-length']
         delete responseHeaders['transfer-encoding']
