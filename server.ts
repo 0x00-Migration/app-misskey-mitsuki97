@@ -11,7 +11,7 @@
  * below. A fetch() handler cannot relay an Upgrade (101) response.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
@@ -145,6 +145,20 @@ function unpackDeps() {
   writeFileSync(marker, new Date().toISOString())
 }
 
+function isPostgresForDataDir(pid: number): boolean {
+  const procDir = '/proc/' + pid
+  try {
+    const executable = readlinkSync(join(procDir, 'exe')).replace(/ \(deleted\)$/, '')
+    if (executable !== join(PG_BIN, 'postgres')) return false
+    const command = readFileSync(join(procDir, 'cmdline'), 'utf8').replaceAll('\0', ' ')
+    const cwd = readlinkSync(join(procDir, 'cwd'))
+    return command.includes(PG_DATA) || cwd === PG_DATA
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' || (e as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw e
+  }
+}
+
 async function startServices() {
   mkdirSync(PG_DATA, { recursive: true })
   mkdirSync(REDIS_DATA, { recursive: true })
@@ -167,12 +181,7 @@ async function startServices() {
     if (existsSync(pidFile)) {
       const pid = Number(readFileSync(pidFile, 'utf8').split('\n')[0])
       if (Number.isInteger(pid) && pid > 1) {
-        try {
-          const command = readFileSync('/proc/' + pid + '/cmdline', 'utf8').replaceAll('\0', ' ')
-          isPostgres = command.includes('postgres') && command.includes(PG_DATA)
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
-        }
+        isPostgres = isPostgresForDataDir(pid)
       }
       if (!isPostgres) {
         log('removing stale PostgreSQL PID file')
