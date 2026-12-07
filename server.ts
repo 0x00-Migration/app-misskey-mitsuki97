@@ -81,6 +81,22 @@ function unixSocketListening(path: string): Promise<boolean> {
   })
 }
 
+async function waitForPostgres(user: string) {
+  let lastError = ''
+  for (let i = 0; i < 120; i++) {
+    const r = spawnSync(join(PG_BIN, 'psql'), [
+      '-h', PG_SOCK, '-p', String(PG_PORT), '-U', user, '-d', 'postgres', '-Atqc', 'SELECT 1',
+    ], {
+      env: { ...process.env, ...SERVICE_ENV },
+      encoding: 'utf8',
+    })
+    if (r.status === 0 && r.stdout?.trim() === '1') return
+    lastError = (r.stderr ?? r.error?.message ?? `psql exited ${r.status}`).trim()
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  throw new Error('PostgreSQL did not become ready: ' + lastError)
+}
+
 function sh(cmd: string, args: string[], opts: { quiet?: boolean; cwd?: string; env?: Record<string, string> } = {}) {
   const r = spawnSync(cmd, args, {
     cwd: opts.cwd,
@@ -147,9 +163,9 @@ async function startServices() {
   const pgSocket = join(PG_SOCK, '.s.PGSQL.' + PG_PORT)
   if (!(await unixSocketListening(pgSocket))) {
     const pidFile = join(PG_DATA, 'postmaster.pid')
+    let isPostgres = false
     if (existsSync(pidFile)) {
       const pid = Number(readFileSync(pidFile, 'utf8').split('\n')[0])
-      let isPostgres = false
       if (Number.isInteger(pid) && pid > 1) {
         try {
           const command = readFileSync('/proc/' + pid + '/cmdline', 'utf8').replaceAll('\0', ' ')
@@ -163,15 +179,26 @@ async function startServices() {
         unlinkSync(pidFile)
       }
     }
-    log('starting PostgreSQL')
-    postgres = spawn(join(PG_BIN, 'postgres'), [
-      '-D', PG_DATA, '-k', PG_SOCK, '-h', '', '-p', String(PG_PORT),
-    ], {
-      env: { ...process.env, ...SERVICE_ENV },
-      stdio: 'ignore',
-    })
-    postgres.on('exit', (code) => { log('PostgreSQL exited', code); postgres = null })
-    for (let i = 0; i < 60 && !(await unixSocketListening(pgSocket)); i++) {
+    if (isPostgres) {
+      log('waiting for the existing PostgreSQL process to open its socket')
+    } else {
+      for (const stalePath of [pgSocket, pgSocket + '.lock']) {
+        try { unlinkSync(stalePath) } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+        }
+      }
+      log('starting PostgreSQL')
+      postgres = spawn(join(PG_BIN, 'postgres'), [
+        '-D', PG_DATA, '-k', PG_SOCK, '-h', '', '-p', String(PG_PORT),
+      ], {
+        env: { ...process.env, ...SERVICE_ENV },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+      postgres.stderr?.setEncoding('utf8')
+      postgres.stderr?.on('data', (chunk: string) => log('PostgreSQL:', chunk.trimEnd()))
+      postgres.on('exit', (code) => { log('PostgreSQL exited', code); postgres = null })
+    }
+    for (let i = 0; i < 120 && !(await unixSocketListening(pgSocket)); i++) {
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
     if (!(await unixSocketListening(pgSocket))) throw new Error('PostgreSQL did not open its socket')
@@ -180,6 +207,7 @@ async function startServices() {
   }
 
   const owner = process.env.USER ?? 'dopame'
+  await waitForPostgres(owner)
   const roleExists = sh(join(PG_BIN, 'psql'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-d', 'postgres', '-Atqc', "SELECT 1 FROM pg_roles WHERE rolname = 'misskey'"], { quiet: true, env: SERVICE_ENV }).stdout?.trim() === '1'
   if (!roleExists) {
     sh(join(PG_BIN, 'psql'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-d', 'postgres', '-c', 'CREATE USER misskey SUPERUSER;'], { quiet: true, env: SERVICE_ENV })
