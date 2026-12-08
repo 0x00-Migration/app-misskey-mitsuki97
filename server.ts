@@ -435,7 +435,12 @@ const nativeOpen = window.open?.bind(window)
 window.open = (url, target, features) => {
   const destination = new URL(String(url ?? ''), location.href)
   if (destination.origin === location.origin) {
-    void open('misskey', { kind: 'open-page', url: destination.href })
+    // A same-origin window.open must create a NEW app window, not navigate the
+    // current one. acde:open only honours that with newWindow: true in the
+    // third (OpenWindowOptions) argument; the manifest's multiple:true and
+    // requests:["open-page"] alone are not enough.
+    void open('misskey', { kind: 'open-page', url: destination.href },
+      { parent: self.id, newWindow: true, size: [1100, 720] })
       .catch((error) => console.error('[dopame] could not open Misskey window', error))
     return null
   }
