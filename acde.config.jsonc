@@ -17,5 +17,169 @@
     "files": ["runtime", "vendor/services"]
   },
   "requests": ["open-page"],
-  "schemes": []
+  "schemes": [],
+  // Dopame migration: operations exposed to the system manager (总管).
+  // Handlers are registered by the bridge injected in server.ts; each action
+  // maps to one of the four official core features.
+  "actions": [
+    {
+      "name": "get_instance_info",
+      "description": "读取 Misskey 实例信息：是否已有管理员、注册是否开放。对应核心功能 1（第一个账号成为管理员），只读。",
+      "inputSchema": { "type": "object", "properties": {} },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "hasAdmin": { "type": "boolean" },
+          "disableRegistration": { "type": "boolean" },
+          "version": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "readOnly", "readOnly": true }
+    },
+    {
+      "name": "post_note",
+      "description": "以当前登录用户发帖，可附已在网盘中的文件 id 实现带图帖。对应核心功能 2（发帖、带图）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "帖子正文" },
+          "fileIds": { "type": "array", "items": { "type": "string" }, "description": "可选：网盘文件 id 列表，用于带图帖" }
+        },
+        "required": ["text"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string" },
+          "hasImage": { "type": "boolean" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
+      "name": "reply_and_react",
+      "description": "回复指定帖子并加一个表情回应（👍/❤️/🎉）。对应核心功能 2（回复、表情回应）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "noteId": { "type": "string", "description": "要回复的帖子 id" },
+          "replyText": { "type": "string", "description": "回复正文" },
+          "reaction": { "type": "string", "description": "表情，如 👍", "default": "👍" }
+        },
+        "required": ["noteId", "replyText"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "replyId": { "type": "string" },
+          "reacted": { "type": "boolean" },
+          "reaction": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
+      "name": "get_timeline",
+      "description": "读取当前用户的主页时间线（最新帖子）。对应核心功能 3（时间线内容），只读。",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "limit": { "type": "integer", "description": "返回条数，默认 5" } }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "notes": { "type": "array", "items": { "type": "object" } },
+          "count": { "type": "integer" }
+        }
+      },
+      "annotations": { "toolRisk": "readOnly", "readOnly": true }
+    },
+    {
+      "name": "follow_user",
+      "description": "关注指定用户（默认当前登录用户的第二个账号），对方会收到关注通知。对应核心功能 4。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "username": { "type": "string", "description": "要关注的用户名，如 bob" }
+        },
+        "required": ["username"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "followed": { "type": "boolean" },
+          "username": { "type": "string" },
+          "followingId": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
+      "name": "export_timeline_markdown",
+      "description": "新功能 1：把主页时间线导出成 Markdown 文本，返回正文与帖子数。只读。",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "limit": { "type": "integer", "description": "导出的帖子数，默认 10" } }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "markdown": { "type": "string" },
+          "noteCount": { "type": "integer" }
+        }
+      },
+      "annotations": { "toolRisk": "readOnly", "readOnly": true }
+    },
+    {
+      "name": "get_instance_stats",
+      "description": "新功能 2：实例统计面板，返回版本、抽样帖子数与带图帖子数。只读。",
+      "inputSchema": { "type": "object", "properties": {} },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "version": { "type": "string" },
+          "timelineSample": { "type": "integer" },
+          "notesWithImages": { "type": "integer" },
+          "registrationOpen": { "type": "boolean" }
+        }
+      },
+      "annotations": { "toolRisk": "readOnly", "readOnly": true }
+    },
+    {
+      "name": "search_timeline",
+      "description": "新功能 3：按关键词搜索主页时间线，返回匹配的帖子。只读。",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "query": { "type": "string", "description": "搜索关键词" } },
+        "required": ["query"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string" },
+          "matches": { "type": "array", "items": { "type": "object" } },
+          "count": { "type": "integer" }
+        }
+      },
+      "annotations": { "toolRisk": "readOnly", "readOnly": true }
+    },
+    {
+      "name": "quick_react_latest",
+      "description": "新功能 4：给时间线最新一条帖子快速加 🎉 表情回应。",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "reaction": { "type": "string", "description": "表情，默认 🎉" } }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "noteId": { "type": "string" },
+          "reaction": { "type": "string" },
+          "reacted": { "type": "boolean" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    }
+  ]
 }

@@ -64,9 +64,9 @@ the backend once so the cached setting is reread.
 
 ## Checking the core features
 
-Install only this app on a clean Dopame OS and open it in a browser. All four
-checks are done in the UI — no API calls, console commands or external tools
-are needed.
+Install only this app on a clean Dopame OS and open it in the Dopame app window
+(the app has no address bar). All four checks are done in the UI — no API calls,
+console commands or external tools are needed.
 
 1. **First account becomes admin.** On the signup page, register the first
    username (for example `alice`) and log in. Open Settings → Account; the
@@ -79,24 +79,82 @@ are needed.
    click a reaction (👍, ❤️ or 🎉). The reaction count increases and a
    notification appears in the notification panel.
 
-3. **Two windows update live.** Open the app in **two browser windows**, both
-   logged in and showing the home timeline. In window A publish a note. Within
-   a few seconds it appears in window B **without any refresh or reload**. The
-   update is pushed over Misskey's real WebSocket streaming channel
-   (`/streaming`, home timeline) — there is no polling.
+3. **Two windows update live.** Open the app launcher and start **two app
+   windows** of Misskey (the manifest sets `multiple: true`; a same-origin link
+   opened with `window.open` creates a real second window via `acde:open` with
+   `newWindow: true`). Both share the login state and show the home timeline.
+   In window A publish a note. Within a few seconds it appears in window B
+   **without any refresh or reload**. The update is pushed over Misskey's real
+   WebSocket streaming channel (`/streaming`, home timeline) — there is no
+   polling.
 
-4. **Follow and notifications.** Register a second account in a private
-   browser window. From the first account open the second account's profile
-   and click Follow. Switch to the second account: its notification panel shows
-   a new follow notification without a reload. Replies and reactions produce
-   reply and reaction notifications the same way.
+4. **Follow and notifications.** Add a second account with the avatar menu →
+   Add account → Register account (for example `bob`), then switch back to the
+   first account. Open the second account's profile (`/@bob`) and click Follow;
+   confirm the dialog. Switch to the second account: its notification panel
+   shows "你有新的关注者" (new follower) from the first account without a
+   reload. Replies and reactions produce reply and reaction notifications the
+   same way.
+
+## New features (Dopame OS edition)
+
+A small **Dopame 增强工具** toolbar is pinned to the bottom-right of the app
+window. Every feature is also available as a manager-callable action (see
+below) and was not present in upstream Misskey.
+
+1. **Export timeline as Markdown** (`export_timeline_markdown`). Click
+   "导出时间线 Markdown" to fetch the 10 newest home-timeline notes and build a
+   Markdown document (`# Misskey Timeline Export` headings per note). The
+   status text shows the exported note count; the full text is also stored at
+   `window.__dopameExport`. Verify: note the count, open the tool again and see
+   the same count; the first 80 characters of the Markdown are shown.
+2. **Instance statistics** (`get_instance_stats`). Click "实例统计" to see the
+   sampled timeline size and how many sampled notes contain images. Verify: the
+   numbers match the notes currently on the home timeline.
+3. **Keyword highlight** (`search_timeline` action). Type a word into the
+   toolbar input (for example `Dopame`) and click "高亮": every visible note
+   containing that word gets a yellow outline and the status text reports how
+   many were highlighted. Verify: a word that exists in your posted notes
+   highlights at least one note; a nonsense word highlights zero.
+4. **Quick react to the newest note** (`quick_react_latest`). Click
+   "快速表情回应最新帖": the newest home-timeline note receives a 🎉 reaction
+   in one click. Verify: the reaction count on that note increases by one.
+
 ## Manager AI
 
-Not declared. This app uses `entry: "/"` with the real Misskey frontend
-(server-rendered); `acde:actions` handlers would have to be registered from
-inside that frontend, which this migration does not modify. The optional
-"manager can call" bonus is not claimed; no action declarations or handlers
-are present, and none are described here.
+The app declares nine actions in `acde.config.jsonc`, registered by the bridge
+injected from `server.ts` (no upstream source is modified). Each maps to a core
+feature or a new feature:
+
+| Action | What it does | Covers |
+|---|---|---|
+| `get_instance_info` | Reads instance metadata (admin exists, registration state, version). Read-only. | Core 1 |
+| `post_note` | Posts text, optionally attaching drive file ids as an image. | Core 2 |
+| `reply_and_react` | Replies to a note id and adds a 👍/❤️/🎉 reaction. | Core 2 |
+| `get_timeline` | Reads the latest home-timeline notes. Read-only. | Core 3 |
+| `follow_user` | Follows a username; the target receives a follow notification. | Core 4 |
+| `export_timeline_markdown` | New feature 1. | New |
+| `get_instance_stats` | New feature 2. | New |
+| `search_timeline` | New feature 3. | New |
+| `quick_react_latest` | New feature 4. | New |
+
+All handlers return `{ ok: true, output }` or `{ error: { code, message } }`,
+validate their arguments, and use the sign-in token captured from the page's
+own API traffic. Local check: from the project directory run
+`acdev action misskey get_instance_info '{}'`. With a Dopame session, the system
+manager can call the same actions by name after startup; the actions are
+declared with `annotations.toolRisk` (`readOnly` for reads, `risky` for writes),
+so data-changing calls are confirmed by the system.
+
+## Data persistence
+
+PostgreSQL and Redis keep their data under the app's private data directory
+(`ACDE_APP_DATA/pg`, `ACDE_APP_DATA/redis`). Verified on a clean Dopame OS guest:
+after posting notes and following accounts, closing every Misskey window and
+reopening the app, all notes (including the image note and replies), both
+accounts, the follow relationships and notifications are still present. Migrations
+run only once (`.migrated` marker); the instance secret is generated once and
+reused.
 
 ## AI tools
 

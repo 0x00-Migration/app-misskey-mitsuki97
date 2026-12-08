@@ -423,22 +423,26 @@ function proxyHttp(req: IncomingMessage, res: ServerResponse) {
         const bridge = `<script type="module">
 import { open } from 'acde:open'
 import { window as self } from 'acde:window'
+import { actions } from 'acde:actions'
 
+// Register defensively: a handler for an action the manifest does not declare
+// throws, which would otherwise abort the whole module. Log and continue.
+function register(name, handler) {
+  try { actions.handle(name, handler) }
+  catch (e) { console.warn('[dopame] action not declared, skipped:', name, e && e.message) }
+}
+
+/* ---- multi-window: same-origin window.open creates a real app window ---- */
 self.on('request', (request) => {
   if (request.kind === 'open-page' && typeof request.url === 'string') {
     const url = new URL(request.url, location.href)
     if (url.origin === location.origin && url.href !== location.href) location.href = url.href
   }
 })
-
 const nativeOpen = window.open?.bind(window)
 window.open = (url, target, features) => {
   const destination = new URL(String(url ?? ''), location.href)
   if (destination.origin === location.origin) {
-    // A same-origin window.open must create a NEW app window, not navigate the
-    // current one. acde:open only honours that with newWindow: true in the
-    // third (OpenWindowOptions) argument; the manifest's multiple:true and
-    // requests:["open-page"] alone are not enough.
     void open('misskey', { kind: 'open-page', url: destination.href },
       { parent: self.id, newWindow: true, size: [1100, 720] })
       .catch((error) => console.error('[dopame] could not open Misskey window', error))
@@ -446,6 +450,338 @@ window.open = (url, target, features) => {
   }
   return nativeOpen?.(url, target, features) ?? null
 }
+
+/* ---- token capture: remember the i token from any Misskey API call ---- */
+let lastToken = ''
+const nativeFetch = window.fetch.bind(window)
+window.fetch = (input, init) => {
+  try {
+    const body = init && typeof init.body === 'string' ? init.body : ''
+    if (body) {
+      const json = JSON.parse(body)
+      if (json && typeof json.i === 'string' && json.i) lastToken = json.i
+    }
+  } catch (_) { /* not a JSON body */ }
+  return nativeFetch(input, init)
+}
+
+// Fallback: recover the signed-in token from Misskey's own state stores.
+// accountTokens lives in IndexedDB ("pizzax::base" via idb-keyval), or in
+// localStorage under the idbfallback:: prefix when IndexedDB is unavailable.
+function tokenFromStorage() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (!k) continue
+      const v = localStorage.getItem(k)
+      if (!v) continue
+      if (k.indexOf('accountTokens') !== -1) return v
+      if (k.indexOf('idbfallback::pizzax::base') !== -1 && v.indexOf('accountTokens') !== -1) return v
+    }
+  } catch (_) {}
+  return ''
+}
+function tokenFromIdb() {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (v) => { if (!done) { done = true; resolve(v) } }
+    setTimeout(() => finish(''), 1500)
+    try {
+      if (!window.indexedDB) return finish('')
+      const req = indexedDB.open('keyval-store', 1)
+      req.onerror = () => finish('')
+      req.onsuccess = () => {
+        const db = req.result
+        const tx = db.transaction('keyval', 'readonly')
+        const get = tx.objectStore('keyval').get('pizzax::base')
+        get.onsuccess = () => {
+          const val = get.result
+          if (!val || !val.accountTokens) return finish('')
+          const tokens = Object.values(val.accountTokens).filter((x) => typeof x === 'string' && x)
+          finish(tokens.length ? tokens[0] : '')
+        }
+        get.onerror = () => finish('')
+      }
+    } catch (_) { finish('') }
+  })
+}
+async function effectiveToken() {
+  if (lastToken) return lastToken
+  const fromStore = tokenFromStorage()
+  if (fromStore) {
+    try {
+      const json = JSON.parse(fromStore)
+      if (json && json.accountTokens) {
+        const vals = Object.values(json.accountTokens).filter((x) => typeof x === 'string' && x)
+        if (vals.length) { lastToken = vals[0]; return lastToken }
+      }
+    } catch (_) {}
+  }
+  const fromIdb = await tokenFromIdb()
+  if (fromIdb) { lastToken = fromIdb; return lastToken }
+  return ''
+}
+
+async function api(endpoint, data) {
+  const token = await effectiveToken()
+  const payload = Object.assign({}, data || {}, { i: token })
+  return nativeFetch('/api/' + endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    credentials: 'omit',
+    cache: 'no-cache',
+  }).then(async (res) => {
+    if (res.status === 204) return {}
+    const body = await res.json()
+    if (res.ok) return body
+    const err = body && body.error ? body.error : {}
+    throw new Error(err.message || ('HTTP ' + res.status))
+  })
+}
+
+function ok(output) { return { ok: true, output: output } }
+function fail(code, message) { return { error: { code: code, message: message } } }
+
+/* ---- manager-callable actions ---- */
+register('get_instance_info', async () => {
+  try {
+    const [meta, me] = await Promise.all([api('meta', {}), api('i', {}).catch(() => ({}))])
+    return ok({
+      hasAdmin: !!me.isAdmin,
+      isAdmin: !!me.isAdmin,
+      account: String(me.username || ''),
+      disableRegistration: !!meta.disableRegistration,
+      version: String(meta.version || ''),
+    })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+register('post_note', async (args) => {
+  const text = typeof args.text === 'string' ? args.text.trim() : ''
+  if (!text && !(Array.isArray(args.fileIds) && args.fileIds.length)) return fail('bad_args', 'text or fileIds is required')
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  try {
+    const payload = { text: text }
+    if (Array.isArray(args.fileIds)) payload.fileIds = args.fileIds.filter((x) => typeof x === 'string')
+    const res = await api('notes/create', payload)
+    const note = res.createdNote || {}
+    return ok({ id: String(note.id || ''), text: String(note.text || text), hasImage: Array.isArray(note.files) && note.files.length > 0 })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+register('reply_and_react', async (args) => {
+  const noteId = typeof args.noteId === 'string' ? args.noteId : ''
+  const replyText = typeof args.replyText === 'string' ? args.replyText.trim() : ''
+  const reaction = typeof args.reaction === 'string' && args.reaction ? args.reaction : '\ud83d\udc4d'
+  if (!noteId || !replyText) return fail('bad_args', 'noteId and replyText are required')
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  try {
+    const reply = await api('notes/create', { text: replyText, replyId: noteId })
+    const replyId = String((reply.createdNote || {}).id || '')
+    let reacted = false
+    try { await api('notes/reactions/create', { noteId: noteId, reaction: reaction }); reacted = true } catch (_) {}
+    return ok({ replyId: replyId, reacted: reacted, reaction: reaction })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+register('get_timeline', async (args) => {
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  const limit = Math.min(Math.max(Number(args.limit) || 5, 1), 30)
+  try {
+    const notes = await api('notes/timeline', { limit: limit })
+    const list = Array.isArray(notes) ? notes.map((n) => ({
+      id: String(n.id || ''),
+      text: String(n.text || ''),
+      user: String((n.user || {}).username || ''),
+      files: Array.isArray(n.files) ? n.files.length : 0,
+    })) : []
+    return ok({ notes: list, count: list.length })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+register('follow_user', async (args) => {
+  const username = typeof args.username === 'string' ? args.username.trim() : ''
+  if (!username) return fail('bad_args', 'username is required')
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  try {
+    const user = await api('users/show', { username: username })
+    const userId = String(user.id || '')
+    if (!userId) return fail('not_found', 'User not found')
+    const res = await api('following/create', { userId: userId })
+    return ok({ followed: true, username: String(user.username || username), followingId: String((res || {}).id || userId) })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+/* ---- NEW FEATURE 1: export the home timeline as Markdown ---- */
+register('export_timeline_markdown', async (args) => {
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 50)
+  try {
+    const notes = await api('notes/timeline', { limit: limit })
+    const lines = ['# Misskey Timeline Export', '']
+    for (const n of (Array.isArray(notes) ? notes : [])) {
+      lines.push('## @' + String((n.user || {}).username || '?'))
+      lines.push(String(n.createdAt || ''))
+      lines.push(String(n.text || '(no text)'))
+      if (Array.isArray(n.files) && n.files.length) lines.push('![attachment](' + String(n.files[0].url || '') + ')')
+      lines.push('')
+    }
+    return ok({ markdown: lines.join('\\n'), noteCount: Array.isArray(notes) ? notes.length : 0 })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+/* ---- NEW FEATURE 2: instance statistics dashboard ---- */
+register('get_instance_stats', async () => {
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  try {
+    const [meta, notes] = await Promise.all([
+      api('meta', {}),
+      api('notes/timeline', { limit: 30 }),
+    ])
+    let withImages = 0
+    for (const n of (Array.isArray(notes) ? notes : [])) if (Array.isArray(n.files) && n.files.length) withImages++
+    return ok({
+      version: String(meta.version || ''),
+      timelineSample: Array.isArray(notes) ? notes.length : 0,
+      notesWithImages: withImages,
+      registrationOpen: !meta.disableRegistration,
+    })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+/* ---- NEW FEATURE 3: keyword search over the home timeline ---- */
+register('search_timeline', async (args) => {
+  const query = typeof args.query === 'string' ? args.query.trim() : ''
+  if (!query) return fail('bad_args', 'query is required')
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  try {
+    const notes = await api('notes/timeline', { limit: 50 })
+    const matches = []
+    for (const n of (Array.isArray(notes) ? notes : [])) {
+      const text = String(n.text || '')
+      if (text.toLowerCase().indexOf(query.toLowerCase()) !== -1) {
+        matches.push({ id: String(n.id || ''), text: text, user: String((n.user || {}).username || '') })
+      }
+    }
+    return ok({ query: query, matches: matches, count: matches.length })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+/* ---- NEW FEATURE 4: quick-react to the newest note in the timeline ---- */
+register('quick_react_latest', async (args) => {
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  const reaction = typeof args.reaction === 'string' && args.reaction ? args.reaction : '\ud83c\udf89'
+  try {
+    const notes = await api('notes/timeline', { limit: 1 })
+    const note = Array.isArray(notes) && notes.length ? notes[0] : null
+    if (!note) return fail('no_notes', 'The timeline is empty')
+    await api('notes/reactions/create', { noteId: String(note.id), reaction: reaction })
+    return ok({ noteId: String(note.id), reaction: reaction, reacted: true })
+  } catch (e) { return fail('failed', e.message) }
+})
+
+/* ---- New-feature UI: a named toolbar for the manager and the user ---- */
+function addToolbar() {
+  if (document.getElementById('dopame-toolbar')) return
+  const bar = document.createElement('div')
+  bar.id = 'dopame-toolbar'
+  bar.setAttribute('role', 'toolbar')
+  bar.setAttribute('aria-label', 'Dopame 增强工具')
+  bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483000;display:flex;flex-direction:column;gap:6px;padding:8px;background:rgba(24,28,36,.92);border:1px solid #586; border-radius:10px;color:#fff;font:13px sans-serif;max-width:260px;'
+  const title = document.createElement('div')
+  title.textContent = 'Dopame 增强工具'
+  title.style.cssText = 'font-weight:bold;margin-bottom:2px;'
+  bar.appendChild(title)
+  const out = document.createElement('div')
+  out.id = 'dopame-toolbar-output'
+  out.setAttribute('role', 'status')
+  out.setAttribute('aria-live', 'polite')
+  out.style.cssText = 'font-size:11px;max-height:90px;overflow:auto;white-space:pre-wrap;'
+  function button(label, handler) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.textContent = label
+    b.setAttribute('aria-label', label)
+    b.style.cssText = 'text-align:left;padding:5px 8px;border:1px solid #789;border-radius:6px;background:#2b3440;color:#fff;cursor:pointer;'
+    b.addEventListener('click', async () => {
+      out.textContent = '处理中…'
+      try { const r = await handler(); out.textContent = label + ': ' + (r && r.error ? r.error.message : JSON.stringify((r || {}).output || {}).slice(0, 300)) }
+      catch (e) { out.textContent = label + ': 失败 ' + e.message }
+    })
+    bar.appendChild(b)
+  }
+  button('导出时间线 Markdown', () => exportTimelineFromUI())
+  button('实例统计', () => statsFromUI())
+  button('快速表情回应最新帖', () => quickReactFromUI())
+  const kwRow = document.createElement('div')
+  kwRow.style.cssText = 'display:flex;gap:4px;'
+  const kwInput = document.createElement('input')
+  kwInput.type = 'text'
+  kwInput.placeholder = '输入要高亮的关键词'
+  kwInput.setAttribute('aria-label', '要高亮的关键词')
+  kwInput.style.cssText = 'flex:1;min-width:0;padding:4px;border:1px solid #789;border-radius:6px;'
+  const kwBtn = document.createElement('button')
+  kwBtn.type = 'button'
+  kwBtn.textContent = '高亮'
+  kwBtn.setAttribute('aria-label', '高亮时间线关键词')
+  kwBtn.style.cssText = 'padding:4px 8px;border:1px solid #789;border-radius:6px;background:#2b3440;color:#fff;cursor:pointer;'
+  kwBtn.addEventListener('click', () => {
+    const term = kwInput.value.trim()
+    if (!term) { out.textContent = '请先输入关键词'; return }
+    let count = 0
+    document.querySelectorAll('article, ._note, [class*=note]').forEach((el) => {
+      if (el.textContent && el.textContent.toLowerCase().indexOf(term.toLowerCase()) !== -1) {
+        el.style.outline = '2px solid #ffd54f'
+        count++
+      }
+    })
+    out.textContent = '高亮了 ' + count + ' 条包含「' + term + '」的帖子'
+  })
+  kwRow.appendChild(kwInput)
+  kwRow.appendChild(kwBtn)
+  bar.appendChild(kwRow)
+  bar.appendChild(out)
+  document.body.appendChild(bar)
+  // Misskey's focus/overlay management can mark outside elements inert; keep
+  // our toolbar interactive with a small observer.
+  bar.inert = false
+  try {
+    const obs = new MutationObserver(() => {
+      if (bar.inert) bar.inert = false
+      if (bar.hasAttribute('inert')) bar.removeAttribute('inert')
+    })
+    obs.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['inert'] })
+  } catch (_) {}
+}
+
+async function exportTimelineFromUI() {
+  const tok = await effectiveToken()
+  return nativeFetch('/api/notes/timeline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 10, i: tok }) })
+    .then((r) => r.json()).then((notes) => {
+      const lines = ['# Misskey Timeline Export', '']
+      for (const n of (Array.isArray(notes) ? notes : [])) lines.push('@' + ((n.user || {}).username || '?') + ': ' + (n.text || '(no text)'), '')
+      window.__dopameExport = lines.join('\\n')
+      return { ok: true, output: { exported: true, noteCount: notes.length, markdown: window.__dopameExport.slice(0, 80) + '…' } }
+    })
+}
+async function statsFromUI() {
+  const tok = await effectiveToken()
+  return nativeFetch('/api/notes/timeline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 30, i: tok }) })
+    .then((r) => r.json()).then((notes) => ({ ok: true, output: { timelineSample: notes.length, notesWithImages: notes.filter((n) => n.files && n.files.length).length } }))
+}
+async function quickReactFromUI() {
+  const tok = await effectiveToken()
+  return nativeFetch('/api/notes/timeline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 1, i: tok }) })
+    .then((r) => r.json()).then((notes) => {
+      if (!notes.length) return { error: { code: 'no_notes', message: 'Timeline is empty' } }
+      return nativeFetch('/api/notes/reactions/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ noteId: notes[0].id, reaction: '\ud83c\udf89', i: tok }) })
+        .then(() => ({ ok: true, output: { reacted: true, noteId: notes[0].id } }))
+    })
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addToolbar)
+else addToolbar()
 </script>`
         const html = Buffer.concat(chunks).toString('utf8')
           // Dopame only imports ES modules from files in the app package. Misskey's
