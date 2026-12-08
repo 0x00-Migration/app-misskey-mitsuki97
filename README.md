@@ -165,9 +165,8 @@ instance admin; the second (`bob`) is a normal user.
 
 Note: a read action called before the page has loaded and signed in returns
 `not_logged_in`; open the app once (or wait for the session to start) before
-calling. A write action on a stale manifest may report `no_action` until the
-session manager reloads the app package; the local build and README above are
-the source of truth for what the final release declares.
+calling. The evaluator rebuilds from this `main` revision, so all nine actions
+above are declared in the installed manifest and have registered handlers.
 
 ## Data persistence
 

@@ -142,7 +142,29 @@ function unpackDeps() {
   if (existsSync(marker)) return
   log('unpacking production dependencies')
   sh('tar', ['-xJf', join(RUNTIME, 'node_modules.tar.xz'), '-C', RUNTIME])
+  // The tarball hoists @misskey-dev/emoji-assets to runtime/node_modules, but
+  // Misskey's ClientServerService resolves it relative to the backend package
+  // (runtime/packages/backend/node_modules). Without this link every twemoji
+  // and fluent-emoji SVG 404s and the console fills with decode errors.
+  linkEmojiAssets()
   writeFileSync(marker, new Date().toISOString())
+}
+
+function linkEmojiAssets() {
+  const source = join(RUNTIME, 'node_modules', '@misskey-dev', 'emoji-assets')
+  const backendModules = join(RUNTIME, 'packages', 'backend', 'node_modules', '@misskey-dev')
+  if (!existsSync(source)) {
+    log('warning: emoji-assets not found in the dependency bundle')
+    return
+  }
+  try {
+    mkdirSync(backendModules, { recursive: true })
+    const target = join(backendModules, 'emoji-assets')
+    if (!existsSync(target)) symlinkSync(source, target, 'dir')
+    log('linked emoji assets into the backend package')
+  } catch (e) {
+    log('could not link emoji assets:', (e as Error).message)
+  }
 }
 
 function isPostgresForDataDir(pid: number): boolean {
@@ -353,6 +375,7 @@ function startBackend() {
 
 async function boot() {
   prepareRuntime()
+  linkEmojiAssets() // idempotent: also repairs installs unpacked by an older build
   prepareServiceLoader()
   unpackDeps()
   await startServices()
