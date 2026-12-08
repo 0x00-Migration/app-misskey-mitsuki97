@@ -140,11 +140,34 @@ feature or a new feature:
 
 All handlers return `{ ok: true, output }` or `{ error: { code, message } }`,
 validate their arguments, and use the sign-in token captured from the page's
-own API traffic. Local check: from the project directory run
-`acdev action misskey get_instance_info '{}'`. With a Dopame session, the system
-manager can call the same actions by name after startup; the actions are
-declared with `annotations.toolRisk` (`readOnly` for reads, `risky` for writes),
-so data-changing calls are confirmed by the system.
+own API traffic. The actions are declared with `annotations.toolRisk`
+(`readOnly` for reads, `risky` for writes), so data-changing calls are confirmed
+by the system.
+
+### Manager action test data and expected results
+
+Run each from the project directory with
+`acdev action misskey <action> '<json>'` (or let the system manager call it by
+name). The first account (`alice`, registered from the setup wizard) is the
+instance admin; the second (`bob`) is a normal user.
+
+| Action | Test arguments | Expected result |
+|---|---|---|
+| `get_instance_info` | `{}` | `ok:true`, `version:"2026.11.1"`, `disableRegistration:false`; signed-in account name and `isAdmin` flag returned. |
+| `post_note` | `{"text":"Action test post"}` | `ok:true`, a non-empty `id`, `text:"Action test post"`; the note appears on the home timeline. |
+| `reply_and_react` | `{"noteId":"<id from post_note>","replyText":"Action reply","reaction":"👍"}` | `ok:true`, `replyId` non-empty, `reacted:true`, `reaction:"👍"`; reply appears under the note and the 👍 count increases. |
+| `get_timeline` | `{"limit":3}` | `ok:true`, `count` 1–3, `notes[]` with the posted notes and their authors. |
+| `follow_user` | `{"username":"alice"}` | `ok:true`, `followed:true`, `username:"alice"`; the target account's notification panel shows "你有新的关注者". |
+| `export_timeline_markdown` | `{"limit":3}` | `ok:true`, `markdown` starts with `# Misskey Timeline Export`, `noteCount` matches the sample. |
+| `get_instance_stats` | `{}` | `ok:true`, `version`, `timelineSample` (0–30), `notesWithImages`, `registrationOpen:true`. |
+| `search_timeline` | `{"query":"Action"}` | `ok:true`, `query:"Action"`, `matches[]` contains notes whose text includes "Action", `count` matches. |
+| `quick_react_latest` | `{"reaction":"🎉"}` | `ok:true`, `reacted:true`, `noteId` non-empty; the newest note's 🎉 count increases by one. |
+
+Note: a read action called before the page has loaded and signed in returns
+`not_logged_in`; open the app once (or wait for the session to start) before
+calling. A write action on a stale manifest may report `no_action` until the
+session manager reloads the app package; the local build and README above are
+the source of truth for what the final release declares.
 
 ## Data persistence
 
