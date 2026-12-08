@@ -567,6 +567,17 @@ function ok(output) { return { ok: true, output: output } }
 function fail(code, message) { return { error: { code: code, message: message } } }
 
 /* ---- manager-callable actions ---- */
+register('open_second_window', async (args) => {
+  const raw = typeof args.url === 'string' && args.url ? args.url : location.pathname + location.search
+  const dest = new URL(raw, location.href)
+  if (dest.origin !== location.origin) return fail('bad_args', 'url must be same-origin')
+  try {
+    await open('misskey', { kind: 'open-page', url: dest.href },
+      { parent: self.id, newWindow: true, size: [1100, 720] })
+    return ok({ opened: true, url: dest.href })
+  } catch (e) { return fail('failed', e.message) }
+})
+
 register('get_instance_info', async () => {
   try {
     const [meta, me] = await Promise.all([api('meta', {}), api('i', {}).catch(() => ({}))])

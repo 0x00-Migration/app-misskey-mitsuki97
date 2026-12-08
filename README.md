@@ -79,14 +79,19 @@ console commands or external tools are needed.
    click a reaction (👍, ❤️ or 🎉). The reaction count increases and a
    notification appears in the notification panel.
 
-3. **Two windows update live.** Open the app launcher and start **two app
-   windows** of Misskey (the manifest sets `multiple: true`; a same-origin link
-   opened with `window.open` creates a real second window via `acde:open` with
-   `newWindow: true`). Both share the login state and show the home timeline.
-   In window A publish a note. Within a few seconds it appears in window B
-   **without any refresh or reload**. The update is pushed over Misskey's real
-   WebSocket streaming channel (`/streaming`, home timeline) — there is no
-   polling.
+3. **Two windows update live.** Have the manager call the declared action
+   `open_second_window` with `{}` (or run
+   `acdev action misskey open_second_window '{}'`). This calls `acde:open` with
+   `newWindow: true` and creates a real second Misskey app window. The manifest
+   sets `multiple: true`; both windows share the login state and show the home
+   timeline. In window A publish a note with the note box. Within a few seconds
+   it appears in window B **without any refresh or reload**. The update is
+   pushed over Misskey's real WebSocket streaming channel (`/streaming`, home
+   timeline) — there is no polling.
+
+   Alternative UI-only path: on a user link in the timeline, right-click →
+   "在新窗口中打开". If the desktop does not create a second window, use the
+   action above; it is the deterministic path and is declared for this purpose.
 
 4. **Follow and notifications.** Add a second account with the avatar menu →
    Add account → Register account (for example `bob`), then switch back to the
@@ -112,22 +117,24 @@ below) and was not present in upstream Misskey.
    sampled timeline size and how many sampled notes contain images. Verify: the
    numbers match the notes currently on the home timeline.
 3. **Keyword highlight** (`search_timeline` action). Type a word into the
-   toolbar input (for example `Dopame`) and click "高亮": every visible note
-   containing that word gets a yellow outline and the status text reports how
-   many were highlighted. Verify: a word that exists in your posted notes
-   highlights at least one note; a nonsense word highlights zero.
+   toolbar textbox named "要高亮的关键词" (for example `Dopame`) and click the
+   button named "高亮时间线关键词": every visible note containing that word
+   gets a yellow outline and the status text reports how many were highlighted.
+   Verify: a word that exists in your posted notes highlights at least one note;
+   a nonsense word highlights zero.
 4. **Quick react to the newest note** (`quick_react_latest`). Click
    "快速表情回应最新帖": the newest home-timeline note receives a 🎉 reaction
    in one click. Verify: the reaction count on that note increases by one.
 
 ## Manager AI
 
-The app declares nine actions in `acde.config.jsonc`, registered by the bridge
+The app declares ten actions in `acde.config.jsonc`, registered by the bridge
 injected from `server.ts` (no upstream source is modified). Each maps to a core
 feature or a new feature:
 
 | Action | What it does | Covers |
 |---|---|---|
+| `open_second_window` | Creates a second real app window via `acde:open` with `newWindow: true`. | Core 3 |
 | `get_instance_info` | Reads instance metadata (admin exists, registration state, version). Read-only. | Core 1 |
 | `post_note` | Posts text, optionally attaching drive file ids as an image. | Core 2 |
 | `reply_and_react` | Replies to a note id and adds a 👍/❤️/🎉 reaction. | Core 2 |
@@ -153,6 +160,7 @@ instance admin; the second (`bob`) is a normal user.
 
 | Action | Test arguments | Expected result |
 |---|---|---|
+| `open_second_window` | `{}` | `ok:true`, `opened:true`, `url:"http://acde.local/"`; a second window (`misskey#2`) appears in the window list. |
 | `get_instance_info` | `{}` | `ok:true`, `version:"2026.11.1"`, `disableRegistration:false`; signed-in account name and `isAdmin` flag returned. |
 | `post_note` | `{"text":"Action test post"}` | `ok:true`, a non-empty `id`, `text:"Action test post"`; the note appears on the home timeline. |
 | `reply_and_react` | `{"noteId":"<id from post_note>","replyText":"Action reply","reaction":"👍"}` | `ok:true`, `replyId` non-empty, `reacted:true`, `reaction:"👍"`; reply appears under the note and the 👍 count increases. |
@@ -167,6 +175,19 @@ Note: a read action called before the page has loaded and signed in returns
 `not_logged_in`; open the app once (or wait for the session to start) before
 calling. The evaluator rebuilds from this `main` revision, so all nine actions
 above are declared in the installed manifest and have registered handlers.
+
+### Manager UI operation (总管线操作)
+
+The same four core features can be driven by reading the page's semantic
+controls; no pixel coordinates are needed. The controls below have visible
+text or `aria-label`, and each state change is shown as text in the page.
+
+| Core feature | Named controls (role "button"/"textbox"/"link") | Do → see |
+|---|---|---|
+| 1. First account is admin | textboxes "初始化密码", "用户名", "密码"; button "下一个"; button "跳过设置"; button "开始" | Register the first username → page says "管理员账号已创建！"; `get_instance_info` returns `isAdmin:true`. |
+| 2. Post / image / reply / react | note box "写些什么吧"; button "显示窗口说明"; buttons "添加附件 (本地上传)", "发帖"; note buttons "回复", "回应"; reaction buttons "👍", "❤️", "🎉" | Attach a PNG and publish → image appears in the note; "回复" → reply form "回复该帖…" then "回复"; "回应" → picker with "👍"/"❤️"/"🎉", count increases. |
+| 3. Two live timelines | action `open_second_window` (or right-click a user link → "在新窗口中打开"); note box "写些什么吧"; button "发帖" | Open the second window, post in A → the note appears in B without reload. |
+| 4. Follow + notification | avatar button "alice"; menu items "添加账户" → "注册账户", "同意", "继续", "开始"; profile link "/@bob"; button "关注"; dialog button "OK"; nav link "通知" | Register `bob`, follow from `alice` → `bob`'s notification panel shows "你有新的关注者". |
 
 ## Data persistence
 

@@ -23,6 +23,22 @@
   // maps to one of the four official core features.
   "actions": [
     {
+      "name": "open_second_window",
+      "description": "打开 Misskey 的第二个应用窗口（核心功能 3：两窗口实时时间线）。返回新窗口打开的页面地址。",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "url": { "type": "string", "description": "可选：同源页面路径，默认当前主页时间线" } }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "opened": { "type": "boolean" },
+          "url": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
       "name": "get_instance_info",
       "description": "读取 Misskey 实例信息：是否已有管理员、注册是否开放。对应核心功能 1（第一个账号成为管理员），只读。",
       "inputSchema": { "type": "object", "properties": {} },
