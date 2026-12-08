@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ACDEV_VERSION: 1.2.3
+  ACDEV_VERSION: 1.2.3-ces.7
 
 jobs:
   check:
@@ -26,7 +26,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install acdev
         run: |
-          curl -fsSL https://dl.0x00.community/agentcomputer/acdev/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
+          curl -fsSL https://dl.0x00.community/ces/acdev/ces-7/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
           echo "$HOME/.acdev/bin" >> "$GITHUB_PATH"
       - run: acdev --version
       - run: bun install --frozen-lockfile
