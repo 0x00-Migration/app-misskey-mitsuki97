@@ -205,6 +205,14 @@ dependencies:
    migrations (`CREATE INDEX`) for about 10 minutes; the page stays in a
    loading state meanwhile. This is normal — do not judge the app as failed
    before the backend log prints `backend is up`.
+   If the app is restarted while PostgreSQL is still shutting down, the
+   backend log may show `FATAL: pre-existing shared memory block (key ...) is
+   still in use` and the page says "Misskey failed to start". This is a stale
+   PID from the interrupted restart, not a migration defect: remove
+   `ACDE_APP_DATA/pg/postmaster.pid`, make sure no old `postgres` process is
+   running, and restart the app session — the already-registered accounts and
+   notes are preserved in the data directory. A normal single install does not
+   hit this.
 2. **Window size matters.** At the default 800×600 the account menu items near
    the bottom edge can be clipped. Resize the app window to at least 1100×900
    before using the avatar menu → Add account → Register account path.
