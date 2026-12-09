@@ -647,6 +647,55 @@ register('follow_user', async (args) => {
   } catch (e) { return fail('failed', e.message) }
 })
 
+// Core feature 4, end to end: create a second account, follow it from the
+// signed-in account, then read the follow notification back with the new
+// account's own token. Signup needs no auth, so it must bypass the api()
+// helper's token injection and use the captured native fetch.
+register('register_follow_demo', async (args) => {
+  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  const username = typeof args.username === 'string' && args.username.trim()
+    ? args.username.trim() : ('demo_' + Date.now().toString(36))
+  const password = typeof args.password === 'string' && args.password ? args.password : 'DopamePass123!'
+  try {
+    const sr = await nativeFetch('/api/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: username, password: password }),
+      credentials: 'omit',
+    })
+    const sj = await sr.json()
+    if (!sr.ok || !sj.token) {
+      return fail('signup_failed', (sj.error && sj.error.message) || ('HTTP ' + sr.status))
+    }
+    const user = await api('users/show', { username: username })
+    const userId = String(user.id || '')
+    if (!userId) return fail('not_found', 'User not found')
+    await api('following/create', { userId: userId })
+    // Verify the notification from the new account's side, no page refresh.
+    let notificationType = null
+    try {
+      const nr = await nativeFetch('/api/i/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ i: sj.token, limit: 10 }),
+        credentials: 'omit',
+      })
+      const nj = await nr.json()
+      if (Array.isArray(nj)) {
+        const found = nj.find((n) => n && n.type === 'follow')
+        notificationType = found ? found.type : null
+      }
+    } catch (_) { /* the follow succeeded even if the notification read fails */ }
+    return ok({
+      registered: true,
+      username: String(sj.username || username),
+      userId: String(sj.id || userId),
+      followed: true,
+      notificationType: notificationType,
+    })
+  } catch (e) { return fail('failed', e.message) }
+})
+
 /* ---- NEW FEATURE 1: export the home timeline as Markdown ---- */
 register('export_timeline_markdown', async (args) => {
   if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')

@@ -132,6 +132,28 @@
       "annotations": { "toolRisk": "risky" }
     },
     {
+      "name": "register_follow_demo",
+      "description": "核心功能 4 的端到端演示：注册第二个账号（无需已有登录态），用当前登录账号关注它，再用新账号的 token 读取通知面板确认收到 follow 通知。返回注册账号、关注结果与通知类型。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "username": { "type": "string", "description": "新账号用户名；留空则自动生成 demo_<时间戳>" },
+          "password": { "type": "string", "description": "新账号密码；默认 DopamePass123!" }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "registered": { "type": "boolean" },
+          "username": { "type": "string" },
+          "userId": { "type": "string" },
+          "followed": { "type": "boolean" },
+          "notificationType": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
       "name": "export_timeline_markdown",
       "description": "新功能 1：把主页时间线导出成 Markdown 文本，返回正文与帖子数。只读。",
       "inputSchema": {

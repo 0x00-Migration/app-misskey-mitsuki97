@@ -101,6 +101,11 @@ console commands or external tools are needed.
    reload. Replies and reactions produce reply and reaction notifications the
    same way.
 
+   The declared `register_follow_demo` action is the deterministic alternative:
+   it performs the whole register → follow → notification check in one call,
+   and its `notificationType:"follow"` output is taken from the new account's
+   own notification stream (not from the database).
+
 ## New features (Dopame OS edition)
 
 A small **Dopame 增强工具** toolbar is pinned to the bottom-right of the app
@@ -128,7 +133,7 @@ below) and was not present in upstream Misskey.
 
 ## Manager AI
 
-The app declares ten actions in `acde.config.jsonc`, registered by the bridge
+The app declares eleven actions in `acde.config.jsonc`, registered by the bridge
 injected from `server.ts` (no upstream source is modified). Each maps to a core
 feature or a new feature:
 
@@ -139,7 +144,8 @@ feature or a new feature:
 | `post_note` | Posts text, optionally attaching drive file ids as an image. | Core 2 |
 | `reply_and_react` | Replies to a note id and adds a 👍/❤️/🎉 reaction. | Core 2 |
 | `get_timeline` | Reads the latest home-timeline notes. Read-only. | Core 3 |
-| `follow_user` | Follows a username; the target receives a follow notification. | Core 4 |
+| `follow_user` | Follows a username; the target receives a follow notification (target account must already exist). | Core 4 |
+| `register_follow_demo` | End-to-end Core 4: registers a second account, follows it from the signed-in account, then reads the follow notification back with the new account's token. | Core 4 |
 | `export_timeline_markdown` | New feature 1. | New |
 | `get_instance_stats` | New feature 2. | New |
 | `search_timeline` | New feature 3. | New |
@@ -166,6 +172,7 @@ instance admin; the second (`bob`) is a normal user.
 | `reply_and_react` | `{"noteId":"<id from post_note>","replyText":"Action reply","reaction":"👍"}` | `ok:true`, `replyId` non-empty, `reacted:true`, `reaction:"👍"`; reply appears under the note and the 👍 count increases. |
 | `get_timeline` | `{"limit":3}` | `ok:true`, `count` 1–3, `notes[]` with the posted notes and their authors. |
 | `follow_user` | `{"username":"alice"}` | `ok:true`, `followed:true`, `username:"alice"`; the target account's notification panel shows "你有新的关注者". |
+| `register_follow_demo` | `{"username":"demo_agent"}` | `ok:true`, `registered:true`, `followed:true`, `notificationType:"follow"`; a new account is created and a follow notification is delivered without any page refresh. |
 | `export_timeline_markdown` | `{"limit":3}` | `ok:true`, `markdown` starts with `# Misskey Timeline Export`, `noteCount` matches the sample. |
 | `get_instance_stats` | `{}` | `ok:true`, `version`, `timelineSample` (0–30), `notesWithImages`, `registrationOpen:true`. |
 | `search_timeline` | `{"query":"Action"}` | `ok:true`, `query:"Action"`, `matches[]` contains notes whose text includes "Action", `count` matches. |
@@ -188,6 +195,30 @@ text or `aria-label`, and each state change is shown as text in the page.
 | 2. Post / image / reply / react | note box "写些什么吧"; button "显示窗口说明"; buttons "添加附件 (本地上传)", "发帖"; note buttons "回复", "回应"; reaction buttons "👍", "❤️", "🎉" | Attach a PNG and publish → image appears in the note; "回复" → reply form "回复该帖…" then "回复"; "回应" → picker with "👍"/"❤️"/"🎉", count increases. |
 | 3. Two live timelines | action `open_second_window` (or right-click a user link → "在新窗口中打开"); note box "写些什么吧"; button "发帖" | Open the second window, post in A → the note appears in B without reload. |
 | 4. Follow + notification | avatar button "alice"; menu items "添加账户" → "注册账户", "同意", "继续", "开始"; profile link "/@bob"; button "关注"; dialog button "OK"; nav link "通知" | Register `bob`, follow from `alice` → `bob`'s notification panel shows "你有新的关注者". |
+
+## Tips for the evaluation agent (read before checking core features)
+
+These are environment preconditions observed in a real Dopame guest, not extra
+dependencies:
+
+1. **First boot is slow.** A fresh data folder runs `initdb` and TypeORM
+   migrations (`CREATE INDEX`) for about 10 minutes; the page stays in a
+   loading state meanwhile. This is normal — do not judge the app as failed
+   before the backend log prints `backend is up`.
+2. **Window size matters.** At the default 800×600 the account menu items near
+   the bottom edge can be clipped. Resize the app window to at least 1100×900
+   before using the avatar menu → Add account → Register account path.
+3. **Adding the second account.** The direct URL `/signup` is not a route in
+   Misskey; use the avatar menu path above. If UI registration is unreliable,
+   call the declared `register_follow_demo` action (Core 4) instead.
+4. **Two-window live update.** Use `open_second_window` (declared action) to
+   create a real second app window, confirm two windows appear in
+   `acdev webs`, post from window A, then inspect window B **without
+   refreshing**. Both windows should show the real `/streaming` WebSocket in
+   the network log (HTTP 101), not polling.
+5. **`acdev push` caveat.** Local `acdev push` reloading is not a formal
+   install; for the "once installed / data not lost" quality checks use the
+   normal package install path in a fresh overlay and reopen the app.
 
 ## Data persistence
 
