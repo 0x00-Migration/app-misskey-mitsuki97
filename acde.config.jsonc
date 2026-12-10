@@ -6,6 +6,10 @@
   "icon": "dopame-chat",
   "entry": "/",
   "size": [1100, 720],
+  // Misskey's backend plus PostgreSQL/Redis is memory-heavy. FAQ Q19: the
+  // sandbox limit is 4 × heapMb (min 512 MiB, max 4 GiB); the 256 default
+  // would cap it at 1 GiB. 1024 gives the documented 4 GiB ceiling.
+  "heapMb": 1024,
   "multiple": true,
   "capabilities": {
     "open": ["misskey"]
@@ -14,7 +18,7 @@
   "services": [],
   "backend": {
     "entry": "server.ts",
-    "files": ["runtime", "vendor/services"]
+    "files": ["runtime", "vendor/services", "test.png"]
   },
   "requests": ["open-page"],
   "schemes": [],

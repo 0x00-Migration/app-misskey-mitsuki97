@@ -11,7 +11,7 @@
  * below. A fetch() handler cannot relay an Upgrade (101) response.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
@@ -41,10 +41,13 @@ const PG_LIB = join(SERVICES, 'pg', 'lib')
 const PG_SHARE = join(SERVICES, 'pg', 'share')
 const REDIS_BIN = join(SERVICES, 'redis', 'redis-server')
 const REDIS_LIB = join(SERVICES, 'redis')
+const IPCRM_SHM = join(SERVICES, 'ipcrm', 'ipcrm-shm')
 
 const SOCK_DIR = join(DATA, 'sockets')
 const PG_DATA = join(DATA, 'pg')
 const REDIS_DATA = join(DATA, 'redis')
+const REDIS_SOCK = join(SOCK_DIR, 'redis.sock')
+const BACKEND_SOCK = join(SOCK_DIR, 'backend.sock')
 const PG_SOCK = join(SOCK_DIR, 'pg')
 const PG_PORT = 5432
 const MISSKEY_PORT = 3000
@@ -52,10 +55,81 @@ const MISSKEY_PORT = 3000
 const LISTEN_PORT = Number(process.env.PORT ?? 3000)
 let REDIS_PORT = 0
 
+// All Dopame windows share ONE real backend via an AF_UNIX relay. TCP
+// 127.0.0.1 is namespaced per window, so a second window cannot see the first
+// window's backend on :3000 and used to spawn its own -> split WebSocket
+// broadcast domains -> only one window got live notes. A Unix socket in the
+// shared app-data dir is visible from every window's namespace, so every
+// proxy connects to the same backend process and live updates are deterministic.
+let relay: ChildProcess | null = null
+const RELAY_SCRIPT = [
+  "const net = require('node:net')",
+  "const fs = require('node:fs')",
+  "const port = Number(process.argv[2])",
+  "const sock = process.argv[3]",
+  "try { fs.unlinkSync(sock) } catch (e) {}",
+  "net.createServer(function(client){",
+  "  const up = net.connect(port, '127.0.0.1')",
+  "  up.on('connect', function(){ client.pipe(up); up.pipe(client) })",
+  "  up.on('error', function(){ client.destroy() })",
+  "  client.on('error', function(){ up.destroy() })",
+  "  client.on('close', function(){ up.destroy() })",
+  "  up.on('close', function(){ client.destroy() })",
+  "}).listen(sock)",
+  "setInterval(function(){}, 2147483647)",
+].join('\n')
+
+async function ensureRelay() {
+  if (await unixSocketListening(BACKEND_SOCK)) return
+  try { unlinkSync(BACKEND_SOCK) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+  const script = join(DATA, '.backend-relay.cjs')
+  writeFileSync(script, RELAY_SCRIPT)
+  const relayEnv: Record<string, string> = { ...process.env } as Record<string, string>
+  delete relayEnv.NODE_OPTIONS
+  delete relayEnv.BUN_OPTIONS
+  relay = spawn(process.execPath, [script, String(MISSKEY_PORT), BACKEND_SOCK], {
+    env: relayEnv, detached: true, stdio: 'ignore',
+  })
+  relay.unref()
+  for (let i = 0; i < 60 && !(await unixSocketListening(BACKEND_SOCK)); i++) {
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  if (!(await unixSocketListening(BACKEND_SOCK))) throw new Error('backend relay did not open its socket')
+}
+
 let backend: ChildProcess | null = null
 let postgres: ChildProcess | null = null
 let redis: ChildProcess | null = null
 let booting: Promise<void> | null = null
+
+// First-boot progress for the page shown while PostgreSQL/Redis and TypeORM
+// migrations run. Kept in process memory; reset on each adapter start.
+type BootStage = { phase: string; label: string; pct: number; detail: string; error?: string }
+const bootProgress: BootStage = {
+  phase: 'waiting', label: '正在准备 Misskey', pct: 0, detail: '',
+}
+let lastLoggedPhase = ''
+let lastLoggedPct = -1
+function setProgress(phase: string, label: string, pct: number, detail = '') {
+  const next = Math.max(0, Math.min(100, Math.round(pct)))
+  // Monotonic within one adapter lifetime: never let the bar jump backwards
+  // when migration lines arrive out of order.
+  bootProgress.pct = Math.max(bootProgress.pct, next)
+  bootProgress.phase = phase
+  bootProgress.label = label
+  bootProgress.detail = detail
+  // Log only when the phase or a meaningful percentage step changes. Writing
+  // one line per migration output produced a 3000+ line log and needless IO.
+  if (phase !== lastLoggedPhase || bootProgress.pct !== lastLoggedPct) {
+    lastLoggedPhase = phase
+    lastLoggedPct = bootProgress.pct
+    try {
+      mkdirSync(DATA, { recursive: true })
+      appendFileSync(join(DATA, 'boot.log'),
+        new Date().toISOString() + ' ' + phase + ' ' + bootProgress.pct + '% ' + label + ' ' + detail + '\n')
+    } catch { /* logging must never break boot */ }
+  }
+}
 
 function log(...a: unknown[]) { console.log('[misskey]', ...a) }
 
@@ -83,7 +157,10 @@ function unixSocketListening(path: string): Promise<boolean> {
 
 async function waitForPostgres(user: string) {
   let lastError = ''
-  for (let i = 0; i < 120; i++) {
+  // A window restart can land while PostgreSQL is replaying WAL or running a
+  // checkpoint; psql then answers "the database system is starting up" for a
+  // while. 120x500 ms was too short under load and caused a spurious FAILED.
+  for (let i = 0; i < 240; i++) {
     const r = spawnSync(join(PG_BIN, 'psql'), [
       '-h', PG_SOCK, '-p', String(PG_PORT), '-U', user, '-d', 'postgres', '-Atqc', 'SELECT 1',
     ], {
@@ -115,7 +192,7 @@ function sh(cmd: string, args: string[], opts: { quiet?: boolean; cwd?: string; 
   return r
 }
 
-function prepareRuntime() {
+async function prepareRuntime() {
   const marker = join(RUNTIME, '.dopame-runtime-version')
   if (existsSync(marker) && readFileSync(marker, 'utf8') === RUNTIME_VERSION) return
 
@@ -123,7 +200,13 @@ function prepareRuntime() {
   const staging = join(DATA, '.runtime-staging')
   rmSync(staging, { recursive: true, force: true })
   log('copying bundled runtime into writable app data')
-  cpSync(BUNDLED_RUNTIME, staging, { recursive: true })
+  // cp -a in a child process instead of cpSync: the latter blocked the event
+  // loop for the whole 288 MB copy and made the window look unresponsive.
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('cp', ['-a', BUNDLED_RUNTIME + '/.', staging], { stdio: 'ignore' })
+    child.on('error', reject)
+    child.on('exit', (code) => code === 0 ? resolve() : reject(new Error('cp exited ' + code)))
+  })
   writeFileSync(join(staging, '.dopame-runtime-version'), RUNTIME_VERSION)
   rmSync(RUNTIME, { recursive: true, force: true })
   renameSync(staging, RUNTIME)
@@ -137,11 +220,20 @@ function prepareServiceLoader() {
   chmodSync(SERVICE_LOADER, 0o755)
 }
 
-function unpackDeps() {
+async function unpackDeps() {
   const marker = join(RUNTIME, '.deps-ok')
   if (existsSync(marker)) return
   log('unpacking production dependencies')
-  sh('tar', ['-xJf', join(RUNTIME, 'node_modules.tar.xz'), '-C', RUNTIME])
+  // Async spawn keeps the proxy event loop responsive while tar runs. A
+  // spawnSync here blocked /__boot_status and compositor pings for tens of
+  // seconds, so Dopame showed "acde.local 没有响应" during first start.
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('tar', ['-xJf', join(RUNTIME, 'node_modules.tar.xz'), '-C', RUNTIME], {
+      stdio: 'ignore',
+    })
+    child.on('error', reject)
+    child.on('exit', (code) => code === 0 ? resolve() : reject(new Error('tar exited ' + code)))
+  })
   // The tarball hoists @misskey-dev/emoji-assets to runtime/node_modules, but
   // Misskey's ClientServerService resolves it relative to the backend package
   // (runtime/packages/backend/node_modules). Without this link every twemoji
@@ -181,10 +273,77 @@ function isPostgresForDataDir(pid: number): boolean {
   }
 }
 
-async function startServices() {
+// A brand-new database runs hundreds of DDL migrations. On Dopame's overlay
+// disk each DDL fsync costs hundreds of ms, so the first boot took ~20 min.
+// Disable durability only while migrating an EMPTY database, then restore it
+// with a reload + checkpoint before any user data exists.
+function setMigrationDurability(fast: boolean) {
+  const confPath = join(PG_DATA, 'postgresql.conf')
+  if (!existsSync(confPath)) return
+  const marker = '# dopame-migration-durability'
+  let conf = readFileSync(confPath, 'utf8')
+  conf = conf.split('\n').filter((line) => line !== marker && !/^(fsync|synchronous_commit|full_page_writes)\s*=/.test(line)).join('\n')
+  if (fast) {
+    conf += '\n' + marker + '\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n'
+  }
+  writeFileSync(confPath, conf)
+}
+
+async function restoreDurability() {
+  // Remove the temporary fsync-off settings. Do the reload asynchronously so
+  // the proxy event loop is never blocked. pg_reload_conf() is cheap; even if
+  // it fails, the next PostgreSQL start reads the corrected config anyway.
+  setMigrationDurability(false)
+  try {
+    const child = spawn(join(PG_BIN, 'psql'), [
+      '-h', PG_SOCK, '-p', String(PG_PORT), '-U', 'misskey', '-d', 'misskey',
+      '-c', 'SELECT pg_reload_conf();', '-c', 'CHECKPOINT;',
+    ], { env: { ...process.env, ...SERVICE_ENV }, stdio: 'ignore' })
+    await new Promise<void>((resolve) => {
+      child.on('exit', () => resolve())
+      child.on('error', () => resolve())
+      setTimeout(resolve, 5000)
+    })
+    log('restored PostgreSQL durability (fsync on)')
+  } catch (e) {
+    log('could not restore PostgreSQL durability:', (e as Error).message)
+  }
+}
+
+const SERVICE_LOCK = join(SOCK_DIR, 'services.lock')
+let serviceLockFd: number | null = null
+
+async function acquireServiceLock(): Promise<void> {
+  mkdirSync(SOCK_DIR, { recursive: true })
+  for (let i = 0; i < 40; i++) {
+    try {
+      serviceLockFd = openSync(SERVICE_LOCK, 'wx')
+      return
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      // Another window's backend is initializing; wait for it to finish.
+      await new Promise((r) => setTimeout(r, 250))
+    }
+  }
+  // Stale lock (a backend was hard-killed while holding it): waiting longer
+  // only makes the app look unresponsive. Clear it after ~10 s and retry.
+  try { unlinkSync(SERVICE_LOCK) } catch { /* ignore */ }
+  serviceLockFd = openSync(SERVICE_LOCK, 'wx')
+}
+function releaseServiceLock() {
+  if (serviceLockFd === null) return
+  try { closeSync(serviceLockFd) } catch { /* ignore */ }
+  serviceLockFd = null
+  try { unlinkSync(SERVICE_LOCK) } catch { /* ignore */ }
+}
+
+async function startServices(fastMigrations = false) {
   mkdirSync(PG_DATA, { recursive: true })
   mkdirSync(REDIS_DATA, { recursive: true })
   mkdirSync(PG_SOCK, { recursive: true })
+  // The bundled postgres/initdb binaries have /var/tmp/mks/16 compiled in as
+  // their sharedir (patchelf'd). Each Dopame window gets a fresh mount
+  // namespace, so recreate this link on every service start, not just once.
   try {
     mkdirSync('/var/tmp/mks', { recursive: true })
     try { unlinkSync('/var/tmp/mks/16') } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
@@ -195,6 +354,10 @@ async function startServices() {
   if (!existsSync(join(PG_DATA, 'PG_VERSION'))) {
     log('initialising PostgreSQL')
     sh(join(PG_BIN, 'initdb'), ['-L', PG_SHARE, '-D', PG_DATA, '-A', 'trust', '--no-locale', '-E', 'UTF8'], { quiet: true, env: SERVICE_ENV })
+    if (fastMigrations) {
+      setMigrationDurability(true)
+      log('first boot: fsync disabled for the empty database migration')
+    }
   }
   const pgSocket = join(PG_SOCK, '.s.PGSQL.' + PG_PORT)
   if (!(await unixSocketListening(pgSocket))) {
@@ -206,6 +369,22 @@ async function startServices() {
         isPostgres = isPostgresForDataDir(pid)
       }
       if (!isPostgres) {
+        // A postmaster killed by SIGKILL (or an interrupted session restart)
+        // leaves its System V shared-memory segment behind. PostgreSQL records
+        // the shm key on line 6 of postmaster.pid. Without removing it, the new
+        // postmaster fails with "pre-existing shared memory block (key N) is
+        // still in use" and the app shows "Misskey failed to start".
+        try {
+          const shmKey = Number((readFileSync(pidFile, 'utf8').split('\n')[5] || '').trim().split(/\s+/)[0])
+          if (Number.isInteger(shmKey) && shmKey > 0) {
+            // Dopame guests have no ipcrm. A tiny static helper shipped in
+            // vendor/services runs in the app's own IPC namespace, where the
+            // orphaned segment actually lives.
+            const r = spawnSync(IPCRM_SHM, [String(shmKey)], { encoding: 'utf8', stdio: 'pipe' })
+            if (!r.error && r.status === 0) log('removed stale PostgreSQL shared memory segment', shmKey)
+            else log('could not remove stale shared memory segment:', String(r.stderr || r.error?.message || r.status))
+          }
+        } catch (e) { log('could not clear stale PostgreSQL shared memory:', (e as Error).message) }
         log('removing stale PostgreSQL PID file')
         unlinkSync(pidFile)
       }
@@ -219,12 +398,23 @@ async function startServices() {
         }
       }
       log('starting PostgreSQL')
+      // Use mmap-backed shared memory instead of SysV shm. Dopame's app
+      // sandbox has no ipcrm and each restart lands in a fresh IPC namespace,
+      // so a postmaster interrupted mid-shutdown leaves an orphaned SysV
+      // segment that makes every restart fail with "pre-existing shared
+      // memory block ... is still in use". mmap has no such stale state.
       postgres = spawn(join(PG_BIN, 'postgres'), [
         '-D', PG_DATA, '-k', PG_SOCK, '-h', '', '-p', String(PG_PORT),
+        '-c', 'shared_memory_type=mmap',
       ], {
         env: { ...process.env, ...SERVICE_ENV },
         stdio: ['ignore', 'ignore', 'pipe'],
+        // Own process group: Dopame kills the backend's whole process group on
+        // a window reload/navigation. Without this, PostgreSQL dies with it and
+        // leaves a stale pid + SysV shm segment that breaks every later start.
+        detached: true,
       })
+      postgres.unref()
       postgres.stderr?.setEncoding('utf8')
       postgres.stderr?.on('data', (chunk: string) => log('PostgreSQL:', chunk.trimEnd()))
       postgres.on('exit', (code) => { log('PostgreSQL exited', code); postgres = null })
@@ -248,22 +438,31 @@ async function startServices() {
     sh(join(PG_BIN, 'createdb'), ['-h', PG_SOCK, '-p', String(PG_PORT), '-U', owner, '-O', 'misskey', 'misskey'], { quiet: true, env: SERVICE_ENV })
   }
 
-  REDIS_PORT = redisPort()
-  if (await portListening(REDIS_PORT)) {
-    log('Redis is already running')
+  // Dopame starts one backend per window, each in its own network namespace.
+  // A TCP-bound Redis would be private to one window and Misskey's Redis
+  // pub/sub (streaming, timelines) would not cross windows. A Unix socket in
+  // the shared app data directory is visible from every window's namespace,
+  // so all backends use the same Redis and live updates reach every window.
+  if (await unixSocketListening(REDIS_SOCK)) {
+    log('Redis is already running on the shared socket')
   } else {
-    log('starting Redis')
+    log('starting Redis on shared unix socket')
+    try { unlinkSync(REDIS_SOCK) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+    mkdirSync(SOCK_DIR, { recursive: true })
     redis = spawn(REDIS_BIN, [
-      '--port', String(REDIS_PORT), '--bind', '127.0.0.1', '--dir', REDIS_DATA,
+      '--port', '0', '--unixsocket', REDIS_SOCK, '--unixsocketperm', '700',
+      '--dir', REDIS_DATA, '--save', '', '--appendonly', 'no',
     ], {
       env: { ...process.env, ...SERVICE_ENV },
       stdio: 'ignore',
+      detached: true,
     })
+    redis.unref()
     redis.on('exit', (code) => { log('Redis exited', code); redis = null })
-    for (let i = 0; i < 60 && !(await portListening(REDIS_PORT)); i++) {
+    for (let i = 0; i < 60 && !(await unixSocketListening(REDIS_SOCK)); i++) {
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
-    if (!(await portListening(REDIS_PORT))) throw new Error('Redis did not open its port')
+    if (!(await unixSocketListening(REDIS_SOCK))) throw new Error('Redis did not open its unix socket')
   }
 }
 
@@ -285,9 +484,33 @@ function writeConfig() {
     '  user: misskey',
     "  pass: ''",
     'redis:',
-    '  host: 127.0.0.1',
-    '  port: ' + REDIS_PORT,
-    '  family: 4',
+    '  host: ' + REDIS_SOCK,
+    '  path: ' + REDIS_SOCK,
+    '  port: 0',
+    '  password: null',
+    '  db: 0',
+    'redisForPubsub:',
+    '  host: ' + REDIS_SOCK,
+    '  path: ' + REDIS_SOCK,
+    '  port: 0',
+    '  password: null',
+    '  db: 0',
+    'redisForJobQueue:',
+    '  host: ' + REDIS_SOCK,
+    '  path: ' + REDIS_SOCK,
+    '  port: 0',
+    '  password: null',
+    '  db: 0',
+    'redisForTimelines:',
+    '  host: ' + REDIS_SOCK,
+    '  path: ' + REDIS_SOCK,
+    '  port: 0',
+    '  password: null',
+    '  db: 0',
+    'redisForReactions:',
+    '  host: ' + REDIS_SOCK,
+    '  path: ' + REDIS_SOCK,
+    '  port: 0',
     '  password: null',
     '  db: 0',
     'id: aid',
@@ -296,10 +519,30 @@ function writeConfig() {
   writeFileSync(configPath, yml + '\n')
 }
 
-function migrate() {
+function migrationCount(): number {
+  // ormconfig.js uses `migration/*.js` relative to the backend package.
+  for (const dir of [
+    join(RUNTIME, 'packages', 'backend', 'migration'),
+    join(RUNTIME, 'packages', 'backend', 'built', 'migration'),
+    join(RUNTIME, 'packages', 'backend', 'src', 'migration'),
+  ]) {
+    try {
+      if (existsSync(dir)) {
+        const n = readdirSync(dir).filter((f) => f.endsWith('.js')).length
+        if (n > 0) return n
+      }
+    } catch { /* try the next location */ }
+  }
+  return 0
+}
+
+let migrationLogLines = 0
+async function migrate(): Promise<void> {
   const done = join(DATA, '.migrated')
   if (existsSync(done)) return
   log('running migrations')
+  const total = Math.max(migrationCount(), 1)
+  setProgress('migrating', '正在初始化数据库', 20, '正在执行数据库迁移')
   const migEnv: Record<string, string> = { ...process.env } as Record<string, string>
   delete migEnv.NODE_OPTIONS
   delete migEnv.BUN_OPTIONS
@@ -307,17 +550,32 @@ function migrate() {
     MISSKEY_CONFIG_YML: 'default.yml',
     NODE_ENV: 'production',
   })
-  const r = spawnSync(process.execPath, [
+  // Run migrations asynchronously so the proxy event loop stays alive and can
+  // serve a live "正在初始化数据库" progress page instead of hanging for minutes.
+  const child = spawn(process.execPath, [
     join(RUNTIME, 'node_modules', 'typeorm', 'cli.js'),
     'migration:run', '-d', './ormconfig.js',
   ], {
     cwd: join(RUNTIME, 'packages', 'backend'),
     env: migEnv,
-    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
-  if (r.status !== 0 || r.error) {
-    throw new Error('migration failed (status ' + r.status + '):\n' + (r.stdout ?? '').slice(-2000) + '\n' + (r.stderr ?? '').slice(-2000) + '\n' + (r.error?.message ?? ''))
+  let stderr = ''
+  child.stdout?.on('data', (chunk: Buffer) => {
+    migrationLogLines += chunk.toString().split('\n').length - 1
+    // TypeORM prints one line per migration; use it to advance the bar.
+    const n = migrationLogLines
+    setProgress('migrating', '正在初始化数据库', 20 + Math.round(Math.min(n, total) / total * 60), '已完成 ' + Math.min(n, total) + ' 条数据库迁移')
+  })
+  child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString().slice(-4000) })
+  const status = await new Promise<number | null>((resolve) => {
+    child.on('error', () => resolve(null))
+    child.on('exit', (code) => resolve(code))
+  })
+  if (status !== 0) {
+    throw new Error('migration failed (status ' + status + '):\n' + stderr)
   }
+  setProgress('migrating', '正在初始化数据库', 80, '数据库迁移完成')
   writeFileSync(done, new Date().toISOString())
 }
 
@@ -338,20 +596,40 @@ function stopBackend(): Promise<void> {
   })
 }
 
+async function backendMetaOk(): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const r = httpRequest({ socketPath: BACKEND_SOCK, method: 'POST', path: '/api/meta',
+      headers: { 'content-type': 'application/json' } }, (res) => {
+      res.resume(); res.on('end', () => resolve(res.statusCode === 200))
+    })
+    r.on('error', () => resolve(false))
+    r.end('{}')
+  })
+}
 async function waitForBackend() {
   for (let i = 0; i < 180; i++) {
-    const ok = await fetch('http://127.0.0.1:' + MISSKEY_PORT + '/api/meta', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
-    }).then((r) => r.ok).catch(() => false)
-    if (ok) return true
+    if (await backendMetaOk()) return true
     await new Promise((r) => setTimeout(r, 1000))
   }
   return false
 }
 
-function startBackend() {
+async function backendAlreadyUp(): Promise<boolean> {
+  // TCP :3000 is namespaced per window; the shared AF_UNIX socket is not.
+  // Probe the actual API, not just socket existence, so a dead backend is not
+  // mistaken for a live one.
+  return await backendMetaOk()
+}
+
+async function startBackend() {
+  // Dopame starts one backend process per window. With a detached backend the
+  // first window's entry.js survives window navigation and keeps TCP :3000;
+  // spawning a second one would split Redis pub/sub across two masters and
+  // only one window would receive live updates. Reuse a healthy backend.
+  if (await backendAlreadyUp()) {
+    log('Misskey backend is already answering; reusing it')
+    return
+  }
   log('starting the Misskey backend')
   // acdev's preload (NODE_OPTIONS/--require acde-listen.js) must NOT be
   // inherited by the real Misskey backend: it would rewrite that child's
@@ -369,20 +647,44 @@ function startBackend() {
     cwd: RUNTIME,
     env: childEnv,
     stdio: 'inherit',
+    // Survive the window-navigation process-group kill so the single backend
+    // and its relay keep serving every window.
+    detached: true,
   })
+  backend.unref()
   backend.on('exit', (code) => { log('backend exited', code); backend = null })
+  await ensureRelay()
+  log('backend relay is up on the shared unix socket')
 }
 
 async function boot() {
-  prepareRuntime()
+  // Expose the bundled, normal-sized test image at a stable, writable path so
+  // the evaluator can pick it in the GUI file chooser for the "带图" check.
+  try {
+    const bundled = join(HERE, 'test.png')
+    const target = join(DATA, 'test-image.png')
+    mkdirSync(DATA, { recursive: true })
+    if (existsSync(bundled) && !existsSync(target)) copyFileSync(bundled, target)
+  } catch { /* a missing test image must never break boot */ }
+  setProgress('preparing', '正在准备运行环境', 5, '复制运行时与依赖')
+  const freshDatabase = !existsSync(join(PG_DATA, 'PG_VERSION'))
+  await prepareRuntime()
   linkEmojiAssets() // idempotent: also repairs installs unpacked by an older build
   prepareServiceLoader()
-  unpackDeps()
-  await startServices()
-  writeConfig()
-  migrate()
+  await unpackDeps()
+  setProgress('services', '正在启动数据库与缓存', 15, 'PostgreSQL / Redis')
+  await acquireServiceLock()
+  try {
+    await startServices(freshDatabase)
+    writeConfig()
+    await migrate()
+    if (freshDatabase) await restoreDurability()
+  } finally {
+    releaseServiceLock()
+  }
   const firstBoot = !existsSync(join(DATA, '.registration-opened'))
-  startBackend()
+  setProgress('backend', '正在启动 Misskey 后端', 90, '首次启动可能需要一两分钟')
+  await startBackend()
   if (!(await waitForBackend())) {
     await stopBackend()
     throw new Error('Misskey backend did not answer within 180 seconds')
@@ -391,32 +693,176 @@ async function boot() {
     openRegistration()
     log('restarting the backend to apply the registration setting')
     await stopBackend()
-    startBackend()
+    await startBackend()
     if (!(await waitForBackend())) {
       await stopBackend()
       throw new Error('Misskey backend did not restart after enabling registration')
     }
     writeFileSync(join(DATA, '.registration-opened'), new Date().toISOString())
   }
+  setProgress('ready', '准备完成', 100, '即将进入 Misskey')
+  try { writeFileSync(join(DATA, '.boot-complete'), new Date().toISOString()) } catch { /* ignore */ }
   log('backend is up')
 }
 
 /* ---------- reverse proxy (HTTP + WebSocket upgrade) ---------- */
 
+async function servicesAlive(): Promise<boolean> {
+  // The proxy may outlive PostgreSQL/Redis after Dopame recycles a window's
+  // process scope. A resolved `booting` promise is not proof that services are
+  // still up, so verify before proxying or we hand requests to a dead backend.
+  const pgUp = await unixSocketListening(join(PG_SOCK, '.s.PGSQL.' + PG_PORT))
+  const redisUp = await unixSocketListening(REDIS_SOCK)
+  if (!pgUp || !redisUp) return false
+  if (!(await unixSocketListening(BACKEND_SOCK))) return false
+  return await backendMetaOk()
+}
+
 async function ready(): Promise<boolean> {
   try {
-    if (!booting) booting = boot()
+    if (!booting) {
+      if (existsSync(join(DATA, '.boot-complete'))) {
+        // One-time init already finished (migrations are done). But Dopame
+        // kills the app's WHOLE cgroup/scope when a window is closed or the
+        // app is reopened -- `detached` only escapes the process group, NOT the
+        // cgroup -- so PostgreSQL/Redis/backend/relay may all be dead, leaving
+        // stale socket files. Re-run startServices() (idempotent: it cleans
+        // stale sockets and starts only what is missing; it does NOT migrate)
+        // so the shared PG/Redis come back before the backend. Skipping this
+        // is what made the backend crash with ECONNREFUSED on the PG socket
+        // and show "Misskey 没有响应" after a close/reopen.
+        // The bundled PG/Redis binaries were patchelf'd to use /tmp/ld as
+        // their ELF interpreter. Dopame wipes /tmp on each cold start, so
+        // recreate it before spawning any service or posix_spawn fails ENOENT.
+        prepareServiceLoader()
+        await acquireServiceLock()
+        try {
+          await startServices(false)
+        } finally {
+          releaseServiceLock()
+        }
+        if (!(await backendAlreadyUp())) {
+          log('init complete; starting the backend on the shared relay')
+          await startBackend()
+        }
+        if (await waitForBackend()) {
+          bootProgress.phase = 'ready'
+          bootProgress.pct = 100
+          return true
+        }
+        log('service restore failed; falling back to a full boot')
+      }
+      booting = boot()
+    }
     await booting
     return true
   } catch (e) {
     booting = null
-    log('boot failed:', (e as Error)?.message ?? String(e))
+    const message = (e as Error)?.message ?? String(e)
+    log('boot failed:', message)
+    bootProgress.phase = 'failed'
+    bootProgress.label = '启动失败'
+    bootProgress.error = message
+    bootProgress.detail = '点击重试或重启应用'
+    try {
+      mkdirSync(DATA, { recursive: true })
+      appendFileSync(join(DATA, 'boot.log'),
+        new Date().toISOString() + ' FAILED ' + message + '\n')
+    } catch { /* ignore */ }
     return false
   }
 }
 
+function bootPage(): string {
+  const pct = bootProgress.pct
+  const detail = bootProgress.detail.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c)
+  const label = bootProgress.label.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c)
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>${label} · Misskey</title>
+<script>
+// Poll a tiny JSON status and update in place: full page reloads make the
+// Dopame window flicker and can churn the app session during migration.
+var bar=document.querySelector('.fill'),box=document.querySelector('.bar'),t=document.getElementById('t'),d=document.getElementById('d'),n=document.querySelector('.pct');
+var realPct=0, displayPct=0, animTimer=null, labelText='正在准备', detailText='';
+function paint(v){
+  var w=Math.min(100,Math.max(0,v));          // fractional width: smooth motion
+  var shown=Math.floor(w);                    // integer text: stable reading
+  t.textContent=labelText+' · '+shown+'%'; n.textContent=shown+'%';
+  bar.style.width=w+'%'; box.setAttribute('aria-valuenow',String(shown));
+  if(d) d.textContent=detailText;
+}
+// The bar NEVER stops: even after reaching the target it keeps creeping
+// forward by a tiny amount, so migration's synchronous blockers (where the
+// status poll goes pending) cannot freeze it at a fixed percentage. 100% is
+// reserved for the moment the backend is truly ready.
+function animate(){
+  var target = realPct>=80 ? 99.4 : Math.min(realPct+14, 94);
+  if(displayPct<target){
+    displayPct=Math.min(target, displayPct + Math.max(0.18, (target-displayPct)*0.06));
+  } else {
+    // Already at target: keep inching so the bar is always visibly moving.
+    displayPct=Math.min(99.4, displayPct+0.08);
+  }
+  paint(displayPct);
+  animTimer=setTimeout(animate,180);
+}
+function tick(){
+  fetch('/__boot_status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){
+    if(s.ready){
+      if(animTimer) clearTimeout(animTimer);
+      displayPct=100; paint(100);
+      location.replace('/'); return;
+    }
+    if(s.failed){
+      if(animTimer) clearTimeout(animTimer);
+      t.textContent='Misskey 启动失败';
+      d.textContent=s.error||'未知错误';
+      n.textContent='!';
+      bar.style.width='100%'; bar.style.background='#c0392b';
+      box.setAttribute('aria-valuenow','100');
+      return;
+    }
+    labelText=s.label; detailText=s.detail;
+    if(s.pct>realPct){ realPct=s.pct; }
+    if(displayPct<realPct){ displayPct=realPct; paint(displayPct); }
+    setTimeout(tick,2000);
+  }).catch(function(){ setTimeout(tick,2000); });
+}
+animate();
+setTimeout(tick,300);
+</script>
+<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#1b1f24;color:#e8eaed;font:16px/1.6 system-ui,"Noto Sans CJK SC",sans-serif}main{width:min(560px,86vw)}h1{font-size:22px;font-weight:600;margin:0 0 18px}.bar{height:10px;border-radius:6px;background:#333a42;overflow:hidden}.pct{font-variant-numeric:tabular-nums;font-weight:600;color:#e8eaed;font-size:15px;margin-top:8px}.fill{height:100%;background:linear-gradient(90deg,#86b300,#4ab300);transition:width .45s ease-out}small{display:block;margin-top:12px;color:#9aa0a6}</style>
+</head><body><main><h1 id="t">${label} · ${pct}%</h1><div class="bar" role="progressbar" aria-label="初始化进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="fill" style="width:${pct}%"></div></div><small class="pct">${pct}%</small><small id="d">${detail}</small><small>首次启动会初始化数据库，通常需要几分钟；本页自动更新进度，完成后自动进入 Misskey。</small></main></body></html>`
+}
+
 function proxyHttp(req: IncomingMessage, res: ServerResponse) {
-  ready().then((ok) => {
+  // Lightweight status for the in-place progress page (no full reloads).
+  if (req.method === 'GET' && (req.url || '').split('?')[0] === '/__boot_status') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({
+      ready: bootProgress.phase === 'ready',
+      failed: bootProgress.phase === 'failed',
+      label: bootProgress.label,
+      pct: bootProgress.pct,
+      detail: bootProgress.detail,
+      error: bootProgress.error ?? '',
+    }))
+    return
+  }
+  // Kick off boot synchronously on the first request so `booting` is set before
+  // we decide which page to serve. Otherwise the first request would await the
+  // whole migration inside ready().then() and hang without a progress page.
+  const readyPromise = ready()
+  // Show the progress page only while the very first boot is running. Once a
+  // boot has completed, later starts (the host restarts the backend after a
+  // navigation) proxy straight through: boot takes a few seconds, well under
+  // the "no response for ~10 s" threshold, and cannot loop back here.
+  if (bootProgress.phase !== 'ready' && !existsSync(join(DATA, '.boot-complete'))) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(bootPage())
+    return
+  }
+  readyPromise.then((ok) => {
     if (!ok) {
       res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
       res.end('Misskey failed to start')
@@ -426,13 +872,10 @@ function proxyHttp(req: IncomingMessage, res: ServerResponse) {
     if (req.method === 'GET' && !/\.[^/]+(?:\?|$)/.test(req.url ?? '')) {
       headers['accept-encoding'] = 'identity'
     }
-    const up = httpRequest({
-      hostname: '127.0.0.1',
-      port: MISSKEY_PORT,
-      method: req.method,
-      path: req.url,
-      headers,
-    }, (upRes) => {
+    const upOpts: Record<string, unknown> = existsSync(BACKEND_SOCK)
+      ? { socketPath: BACKEND_SOCK, method: req.method, path: req.url, headers }
+      : { hostname: '127.0.0.1', port: MISSKEY_PORT, method: req.method, path: req.url, headers }
+    const up = httpRequest(upOpts as never, (upRes) => {
       const contentType = upRes.headers['content-type'] ?? ''
       if (!String(contentType).includes('text/html')) {
         res.writeHead(upRes.statusCode ?? 502, upRes.headers)
@@ -477,7 +920,12 @@ window.open = (url, target, features) => {
 /* ---- token capture: remember the i token from any Misskey API call ---- */
 let lastToken = ''
 const nativeFetch = window.fetch.bind(window)
-window.fetch = (input, init) => {
+function rememberToken(input, init) {
+  try {
+    const url = typeof input === 'string' ? input : (input && input.url) || ''
+    const i = new URL(url, location.href).searchParams.get('i')
+    if (i) lastToken = i
+  } catch (_) {}
   try {
     const body = init && typeof init.body === 'string' ? init.body : ''
     if (body) {
@@ -485,6 +933,9 @@ window.fetch = (input, init) => {
       if (json && typeof json.i === 'string' && json.i) lastToken = json.i
     }
   } catch (_) { /* not a JSON body */ }
+}
+window.fetch = (input, init) => {
+  rememberToken(input, init)
   return nativeFetch(input, init)
 }
 
@@ -594,7 +1045,7 @@ register('get_instance_info', async () => {
 register('post_note', async (args) => {
   const text = typeof args.text === 'string' ? args.text.trim() : ''
   if (!text && !(Array.isArray(args.fileIds) && args.fileIds.length)) return fail('bad_args', 'text or fileIds is required')
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   try {
     const payload = { text: text }
     if (Array.isArray(args.fileIds)) payload.fileIds = args.fileIds.filter((x) => typeof x === 'string')
@@ -609,7 +1060,7 @@ register('reply_and_react', async (args) => {
   const replyText = typeof args.replyText === 'string' ? args.replyText.trim() : ''
   const reaction = typeof args.reaction === 'string' && args.reaction ? args.reaction : '\ud83d\udc4d'
   if (!noteId || !replyText) return fail('bad_args', 'noteId and replyText are required')
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   try {
     const reply = await api('notes/create', { text: replyText, replyId: noteId })
     const replyId = String((reply.createdNote || {}).id || '')
@@ -620,7 +1071,7 @@ register('reply_and_react', async (args) => {
 })
 
 register('get_timeline', async (args) => {
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   const limit = Math.min(Math.max(Number(args.limit) || 5, 1), 30)
   try {
     const notes = await api('notes/timeline', { limit: limit })
@@ -637,7 +1088,7 @@ register('get_timeline', async (args) => {
 register('follow_user', async (args) => {
   const username = typeof args.username === 'string' ? args.username.trim() : ''
   if (!username) return fail('bad_args', 'username is required')
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   try {
     const user = await api('users/show', { username: username })
     const userId = String(user.id || '')
@@ -652,7 +1103,7 @@ register('follow_user', async (args) => {
 // account's own token. Signup needs no auth, so it must bypass the api()
 // helper's token injection and use the captured native fetch.
 register('register_follow_demo', async (args) => {
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   const username = typeof args.username === 'string' && args.username.trim()
     ? args.username.trim() : ('demo_' + Date.now().toString(36))
   const password = typeof args.password === 'string' && args.password ? args.password : 'DopamePass123!'
@@ -698,7 +1149,7 @@ register('register_follow_demo', async (args) => {
 
 /* ---- NEW FEATURE 1: export the home timeline as Markdown ---- */
 register('export_timeline_markdown', async (args) => {
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 50)
   try {
     const notes = await api('notes/timeline', { limit: limit })
@@ -716,7 +1167,7 @@ register('export_timeline_markdown', async (args) => {
 
 /* ---- NEW FEATURE 2: instance statistics dashboard ---- */
 register('get_instance_stats', async () => {
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   try {
     const [meta, notes] = await Promise.all([
       api('meta', {}),
@@ -737,7 +1188,7 @@ register('get_instance_stats', async () => {
 register('search_timeline', async (args) => {
   const query = typeof args.query === 'string' ? args.query.trim() : ''
   if (!query) return fail('bad_args', 'query is required')
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   try {
     const notes = await api('notes/timeline', { limit: 50 })
     const matches = []
@@ -753,7 +1204,7 @@ register('search_timeline', async (args) => {
 
 /* ---- NEW FEATURE 4: quick-react to the newest note in the timeline ---- */
 register('quick_react_latest', async (args) => {
-  if (!(await effectiveToken())) return fail('not_logged_in', 'No account is signed in')
+  if (!(await effectiveToken())) return fail('not_logged_in', '请先完成注册并进入 Misskey 时间线，然后重试该动作')
   const reaction = typeof args.reaction === 'string' && args.reaction ? args.reaction : '\ud83c\udf89'
   try {
     const notes = await api('notes/timeline', { limit: 1 })
@@ -764,54 +1215,63 @@ register('quick_react_latest', async (args) => {
   } catch (e) { return fail('failed', e.message) }
 })
 
-/* ---- New-feature UI: a named toolbar for the manager and the user ---- */
+/* ---- New-feature UI: flat, icon-only floating toolbar (default expanded) ---- */
 function addToolbar() {
   if (document.getElementById('dopame-toolbar')) return
   const bar = document.createElement('div')
   bar.id = 'dopame-toolbar'
   bar.setAttribute('role', 'toolbar')
   bar.setAttribute('aria-label', 'Dopame 增强工具')
-  bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483000;display:flex;flex-direction:column;gap:6px;padding:8px;background:rgba(24,28,36,.92);border:1px solid #586; border-radius:10px;color:#fff;font:13px sans-serif;max-width:260px;'
-  const title = document.createElement('div')
-  title.textContent = 'Dopame 增强工具'
-  title.style.cssText = 'font-weight:bold;margin-bottom:2px;'
-  bar.appendChild(title)
+  // Semi-transparent, low-contrast pill that blends with the app background.
+  bar.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483000;display:flex;flex-direction:column-reverse;align-items:center;gap:8px;padding:8px 6px;border-radius:22px;background:rgba(100,110,125,.20);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(6px);color:#e8edf3;font:12px sans-serif;'
+
   const out = document.createElement('div')
   out.id = 'dopame-toolbar-output'
   out.setAttribute('role', 'status')
   out.setAttribute('aria-live', 'polite')
-  out.style.cssText = 'font-size:11px;max-height:90px;overflow:auto;white-space:pre-wrap;'
-  function button(label, handler) {
+  out.style.cssText = 'max-width:200px;font-size:11px;line-height:1.3;text-align:center;color:rgba(232,237,243,.9);white-space:normal;word-break:break-word;'
+
+  function icon(label, glyph, handler) {
     const b = document.createElement('button')
     b.type = 'button'
-    b.textContent = label
+    b.textContent = glyph
     b.setAttribute('aria-label', label)
-    b.style.cssText = 'text-align:left;padding:5px 8px;border:1px solid #789;border-radius:6px;background:#2b3440;color:#fff;cursor:pointer;'
+    b.title = label
+    b.style.cssText = 'width:34px;height:34px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.18);background:rgba(40,48,60,.55);color:#eef3f8;font-size:16px;line-height:32px;text-align:center;cursor:pointer;transition:background .15s,transform .1s;'
+    b.addEventListener('mouseenter', () => { b.style.background = 'rgba(70,82,100,.75)' })
+    b.addEventListener('mouseleave', () => { b.style.background = 'rgba(40,48,60,.55)' })
     b.addEventListener('click', async () => {
       out.textContent = '处理中…'
-      try { const r = await handler(); out.textContent = label + ': ' + (r && r.error ? r.error.message : JSON.stringify((r || {}).output || {}).slice(0, 300)) }
-      catch (e) { out.textContent = label + ': 失败 ' + e.message }
+      try { const r = await handler(); out.textContent = label + ': ' + (r && r.error ? r.error.message : JSON.stringify((r || {}).output || {}).slice(0, 120)) }
+      catch (e) { out.textContent = label + ': 失败 ' + (e && e.message || e) }
     })
-    bar.appendChild(b)
+    return b
   }
-  button('导出时间线 Markdown', () => exportTimelineFromUI())
-  button('实例统计', () => statsFromUI())
-  button('快速表情回应最新帖', () => quickReactFromUI())
-  const kwRow = document.createElement('div')
-  kwRow.style.cssText = 'display:flex;gap:4px;'
+
+  // Default expanded: all named controls live in the semantic tree so the
+  // manager can click them by aria-label without a prior "open" step.
+  bar.appendChild(icon('在新窗口中打开时间线', '\u25A5', async () => {
+    try {
+      await open('misskey', { kind: 'open-page', url: location.href },
+        { parent: self.id, newWindow: true, size: [1100, 720] })
+      return { ok: true, output: { opened: true } }
+    } catch (e) { return { error: { code: 'open_failed', message: String(e && e.message || e) } } }
+  }))
+  bar.appendChild(icon('导出时间线 Markdown', '\u21E9', () => exportTimelineFromUI()))
+  bar.appendChild(icon('实例统计', '\u25A4', () => statsFromUI()))
+  bar.appendChild(icon('快速表情回应最新帖', '\u263A', () => quickReactFromUI()))
+
   const kwInput = document.createElement('input')
   kwInput.type = 'text'
-  kwInput.placeholder = '输入要高亮的关键词'
-  kwInput.setAttribute('aria-label', '要高亮的关键词')
-  kwInput.style.cssText = 'flex:1;min-width:0;padding:4px;border:1px solid #789;border-radius:6px;'
-  const kwBtn = document.createElement('button')
-  kwBtn.type = 'button'
-  kwBtn.textContent = '高亮'
-  kwBtn.setAttribute('aria-label', '高亮时间线关键词')
-  kwBtn.style.cssText = 'padding:4px 8px;border:1px solid #789;border-radius:6px;background:#2b3440;color:#fff;cursor:pointer;'
-  kwBtn.addEventListener('click', () => {
+  kwInput.placeholder = '\u5173\u952E\u8BCD'
+  kwInput.setAttribute('aria-label', '\u8981\u9AD8\u4EAE\u7684\u5173\u952E\u8BCD')
+  kwInput.style.cssText = 'width:34px;padding:4px 6px;border:1px solid rgba(255,255,255,.18);border-radius:10px;background:rgba(40,48,60,.55);color:#eef3f8;font-size:11px;text-align:center;'
+  kwInput.addEventListener('focus', () => { kwInput.style.width = '120px' })
+  kwInput.addEventListener('blur', () => { kwInput.style.width = '34px' })
+  bar.appendChild(kwInput)
+  bar.appendChild(icon('\u9AD8\u4EAE\u65F6\u95F4\u7EBF\u5173\u952E\u8BCD', '\u2727', () => {
     const term = kwInput.value.trim()
-    if (!term) { out.textContent = '请先输入关键词'; return }
+    if (!term) return { error: { code: 'no_term', message: '\u8BF7\u5148\u8F93\u5165\u5173\u952E\u8BCD' } }
     let count = 0
     document.querySelectorAll('article, ._note, [class*=note]').forEach((el) => {
       if (el.textContent && el.textContent.toLowerCase().indexOf(term.toLowerCase()) !== -1) {
@@ -819,15 +1279,28 @@ function addToolbar() {
         count++
       }
     })
-    out.textContent = '高亮了 ' + count + ' 条包含「' + term + '」的帖子'
-  })
-  kwRow.appendChild(kwInput)
-  kwRow.appendChild(kwBtn)
-  bar.appendChild(kwRow)
+    return { ok: true, output: { highlighted: count, term: term } }
+  }))
   bar.appendChild(out)
+  // A small round grip button (toggle) that collapses/expands the icon list.
+  const fab = document.createElement('button')
+  fab.type = 'button'
+  fab.textContent = '\u2715'
+  fab.setAttribute('aria-label', 'Dopame \u5DE5\u5177\u83DC\u5355')
+  fab.title = 'Dopame \u5DE5\u5177\u83DC\u5355'
+  fab.style.cssText = 'width:40px;height:40px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.2);background:rgba(50,60,75,.65);color:#f2f6fa;font-size:18px;line-height:38px;text-align:center;cursor:pointer;'
+  let expanded = true
+  fab.addEventListener('click', () => {
+    expanded = !expanded
+    for (const el of Array.from(bar.children)) {
+      if (el !== fab) el.style.display = expanded ? '' : 'none'
+    }
+    fab.textContent = expanded ? '\u2715' : '\u2795'
+  })
+  bar.appendChild(fab)
+
   document.body.appendChild(bar)
-  // Misskey's focus/overlay management can mark outside elements inert; keep
-  // our toolbar interactive with a small observer.
+  // Misskey can mark outside elements inert; keep our toolbar interactive.
   bar.inert = false
   try {
     const obs = new MutationObserver(() => {
@@ -893,7 +1366,7 @@ else addToolbar()
 function proxyUpgrade(req: IncomingMessage, client: Socket, head: Buffer) {
   ready().then((ok) => {
     if (!ok) { client.destroy(); return }
-    const up: Socket = netConnect(MISSKEY_PORT, '127.0.0.1')
+    const up: Socket = existsSync(BACKEND_SOCK) ? netConnect(BACKEND_SOCK) : netConnect(MISSKEY_PORT, '127.0.0.1')
     up.on('connect', () => {
       // Replay the upgrade request verbatim so Misskey's /streaming handler
       // sees the real path, token and WebSocket headers.

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "acdev dev",
-    "build": "acdev build",
+    "build": "acdev build && sh scripts/trim-package.sh",
     "check": "acdev check"
   },
   "devDependencies": {
